@@ -12,6 +12,7 @@ qualquer um deles sem tocar nos outros.
 | [`atena-sync/`](atena-sync) | **Atena Sync** | Daemon local: ranking de conexões, sync LAN (mDNS) e fallback para o hub; apps falam em `127.0.0.1:18765` | Kotlin, Ktor, SQLite |
 | [`atena-hub/`](atena-hub) | **Atena Hub** | Fallback de internet: sync das notas + armazenamento universal + admin (`/admin`) | Kotlin, Ktor, SQLite, Docker |
 | [`vicinae/`](vicinae) | **@Search** | Launcher de desktop (fork do [Vicinae](https://vicinae.com)) | C++23, Qt 6, QML |
+| [`logseq/`](logseq/README.atena.md) | **Logseq (Atena)** | Base do app de gerenciamento de projetos (fork do [Logseq](https://github.com/logseq/logseq) DB 2.x), com build próprio | ClojureScript, Electron, Node 24 |
 | [`kde/`](kde) | **Atena KDE** | Ajustes versionados do Plasma/Dolphin (esquema de cores AtenaDark) e janela de configurações instalável | Bash, config do KDE, C++/Qt 6 |
 
 Os apps são **local-first**. O ponto preferencial de sync é o **Atena Sync**
@@ -29,6 +30,7 @@ docs/                       # biblioteca de documentos (Gradle próprio)
 atena-sync/                 # daemon local LAN + fallback hub
 atena-hub/                  # hub de internet (Gradle + Docker)
 vicinae/                    # fork do Vicinae, build CMake/Ninja
+logseq/                     # fork do Logseq (DB 2.x), build ClojureScript + Electron
 kde/                        # configs do Plasma/Dolphin + janela de configurações
 scripts/                    # instalador Linux e assinatura dos APKs
 LICENSE                     # GNU GPL v3.0
@@ -47,6 +49,7 @@ LICENSE                     # GNU GPL v3.0
 | `docs` | JDK 21, KDE Plasma 6 (só para o tema seguir a paleta); `kdialog` é opcional e dá o seletor de arquivos nativo do KDE |
 | `server` | JDK 21 **ou** Docker + Docker Compose |
 | `search` | Qt 6, CMake, Ninja, `wayland-protocols`, C++23 (o fork é compilado do código) |
+| `logseq` | Node 24 (não 26), JDK 21, Clojure CLI, pnpm; a toolchain isolada é instalada por `logseq/scripts/toolchain.sh` |
 | `kde` | Bash (configs do KDE); Qt 6 + KF6 + CMake/Ninja para a janela de configurações |
 
 Os projetos Gradle trazem o Wrapper (`./gradlew`), então não é preciso instalar
@@ -64,6 +67,7 @@ Plasma:
 ./scripts/install-kde-arch.sh --only sync
 ./scripts/install-kde-arch.sh --only notes
 ./scripts/install-kde-arch.sh --only docs
+./scripts/install-kde-arch.sh --only logseq
 ./scripts/install-kde-arch.sh --uninstall  # remove (preserva seus dados)
 ```
 
@@ -75,6 +79,10 @@ colocar nada no painel** e verifica o resultado artefato por artefato.
 O `@Search` é compilado do nosso fork (`search*/scripts/build-and-install.sh`),
 não baixado do release oficial — senão as mudanças do fork nunca chegariam na
 máquina instalada.
+
+O `logseq` também é compilado do código (`logseq/scripts/install.sh`): a primeira
+instalação baixa a toolchain isolada (Node 24, Clojure, babashka) e o Electron, e
+leva vários minutos.
 
 A busca do `@Search` é por níveis: primeiro **apps/comandos**, depois **arquivos**
 pelo índice, que tem **5 s** para responder. Só quando nenhum arquivo é achado ele
@@ -128,12 +136,16 @@ cd atena-hub && docker compose up -d --build
 # launcher
 cd search && make release
 
+# logseq — desktop Linux (build longo na primeira vez)
+cd logseq && ./scripts/install.sh
+
 # ajustes do KDE (esquema de cores + Dolphin) e janela de configurações
 cd kde && ./install.sh --diff
 ```
 
 Cada pasta tem um README com os detalhes: [`agenda/`](agenda), [`jotter/`](jotter),
-[`atena-sync/`](atena-sync), [`atena-hub/`](atena-hub), [`vicinae/`](vicinae).
+[`atena-sync/`](atena-sync), [`atena-hub/`](atena-hub), [`vicinae/`](vicinae),
+[`logseq/`](logseq/README.atena.md).
 
 ## 📦 APK de release (atualização por cima)
 
@@ -183,3 +195,7 @@ Apps Labs; o @Search é um fork do [Vicinae](https://github.com/vicinaehq/vicina
 a Agenda é um fork do [Fossify Calendar](https://github.com/FossifyOrg/Calendar), ©
 FossifyOrg. Mantenha os créditos e a mesma licença ao usar, modificar ou
 redistribuir.
+
+O [`logseq/`](logseq) é um fork do [Logseq](https://github.com/logseq/logseq) e
+continua sob **GNU AGPL-3.0** (`logseq/LICENSE.md`), com créditos ao Logseq e seus
+contribuidores.

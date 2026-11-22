@@ -2,9 +2,9 @@
 #
 # Instala o Atena inteiro no Linux (Arch Linux + KDE Plasma 6).
 #
-#   ./scripts/install-kde-arch.sh                  notas + agenda + docs + @Search
+#   ./scripts/install-kde-arch.sh                  notas + agenda + docs + @Search + Logseq
 #   ./scripts/install-kde-arch.sh --hub            inclui o Atena Hub (docker)
-#   ./scripts/install-kde-arch.sh --only notes,search
+#   ./scripts/install-kde-arch.sh --only notes,search,logseq
 #   ./scripts/install-kde-arch.sh --check          só confere, não instala nada
 #   ./scripts/install-kde-arch.sh --uninstall      remove (preserva seus dados)
 #
@@ -28,6 +28,7 @@ AGENDA_DIR="$REPO_ROOT/agenda/linux-arch-kde"
 DOCS_DIR="$REPO_ROOT/docs"
 HUB_DIR="$REPO_ROOT/atena-hub"
 SYNC_DIR="$REPO_ROOT/atena-sync"
+LOGSEQ_DIR="$REPO_ROOT/logseq"
 DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/atena"
@@ -52,6 +53,7 @@ PACMAN_PKGS=(
     wayland-protocols   # protocolos Wayland compilados dentro do servidor
     nodejs              # roda os scripts de build do painel de extensões
     npm                 # pnpm/npm ci + npm run build do extension runtime
+    pnpm                # dependências do Logseq (e do extension runtime)
     # Busca por conteúdo do @Search: essas ferramentas são chamadas em runtime
     # (arquivos -> PDFs/texto -> imagens por OCR).
     ripgrep             # nível 1: nome de arquivo e texto dentro dos arquivos
@@ -73,6 +75,7 @@ DO_DOCS=1
 DO_SEARCH=1
 DO_HUB=0
 DO_SYNC=1
+DO_LOGSEQ=1
 DO_WIDGETS=1
 SKIP_DEPS=0
 ASSUME_YES=0
@@ -102,7 +105,7 @@ usage() {
     cat <<'EOF'
 Opções:
   --check            confere pré-requisitos e estado; não altera nada
-  --only LISTA       notes, agenda, docs, search, hub, sync (separados por vírgula)
+  --only LISTA       notes, agenda, docs, search, logseq, hub, sync (separados por vírgula)
   --hub              instala/atualiza também o Atena Hub via docker compose
   --skip-deps        não instala pacotes (use quando já sabe que estão lá)
   --no-widgets       pula o registro dos widgets do Plasma
@@ -265,6 +268,17 @@ install_docs() {
     required_project "$DOCS_DIR" "Docs"
     ( cd "$DOCS_DIR" && ./scripts/install.sh ) || die "o install.sh do Docs falhou"
     ok "app, lançador, atalho e ícone instalados"
+}
+
+# O Logseq tem build longo (ClojureScript + Electron) e instala a própria
+# toolchain em ~/.local/opt/atena-logseq-toolchain; o script dele é a fonte de
+# verdade do que precisa existir.
+install_logseq() {
+    step "Logseq (desktop)"
+    required_project "$LOGSEQ_DIR" "Logseq"
+    note "build completo na primeira vez: baixa toolchain isolada e Electron"
+    ( cd "$LOGSEQ_DIR" && ./scripts/install.sh ) || die "o install.sh do Logseq falhou"
+    ok "app, lançador e entrada de menu instalados"
 }
 
 # A pasta do @Search pode ter sido renomeada (fork versionado ao lado do
@@ -487,6 +501,11 @@ verify() {
         verify_file "$HOME/.local/bin/docs-toggle" "Docs (lançador)"
         verify_file "$DATA_HOME/applications/docs.desktop" "Docs (menu + Super+Shift+D)"
     fi
+    if [[ "$DO_LOGSEQ" -eq 1 ]]; then
+        verify_file "$HOME/.local/opt/atena-logseq" "Logseq (app)"
+        verify_file "$HOME/.local/bin/atena-logseq" "Logseq (lançador)"
+        verify_file "$DATA_HOME/applications/atena-logseq.desktop" "Logseq (menu)"
+    fi
     if [[ "$DO_SEARCH" -eq 1 && -n "$SEARCH_DIR" ]]; then
         verify_file "$HOME/.local/bin/vicinae" "@Search (binário)"
         verify_file "$HOME/.local/libexec/vicinae/vicinae-server" "@Search (servidor)"
@@ -533,6 +552,9 @@ uninstall() {
     if [[ -x "$DOCS_DIR/scripts/install.sh" ]]; then
         ( cd "$DOCS_DIR" && ./scripts/install.sh uninstall ) || warn "uninstall do Docs falhou"
     fi
+    if [[ -x "$LOGSEQ_DIR/scripts/install.sh" ]]; then
+        ( cd "$LOGSEQ_DIR" && ./scripts/install.sh uninstall ) || warn "uninstall do Logseq falhou"
+    fi
     if SEARCH_DIR="$(detect_search_dir)"; then
         local uninstaller="scripts/install.sh"
         [[ -x "$SEARCH_DIR/scripts/build-and-install.sh" ]] && uninstaller="scripts/build-and-install.sh"
@@ -545,7 +567,7 @@ uninstall() {
     fi
 
     ok "apps, lançadores e widgets removidos"
-    note "preservados: ~/.config/{jotter,agenda,docs,atena-sync}, ~/.local/share/atena-sync, bancos locais, pasta do Docs e volumes do docker"
+    note "preservados: ~/.config/{jotter,agenda,docs,atena-sync,Logseq}, ~/.logseq, ~/.local/share/atena-sync, bancos locais, pasta do Docs e volumes do docker"
 }
 
 # ---------------------------------------------------------------------------
@@ -590,6 +612,7 @@ check() {
         "$HOME/.local/opt/jotter/bin/jotter:Notes" \
         "$HOME/.local/opt/agenda/bin/agenda:Agenda" \
         "$HOME/.local/opt/docs/bin/docs:Docs" \
+        "$HOME/.local/opt/atena-logseq:Logseq" \
         "$HOME/.local/bin/vicinae:@Search"; do
         if [[ -e "${entry%%:*}" ]]; then
             ok "${entry##*:}: instalado"
@@ -630,8 +653,8 @@ parse_args() {
             --yes|-y)    ASSUME_YES=1 ;;
             --only)
                 shift
-                [[ -n "${1:-}" ]] || die "--only precisa de uma lista: notes,agenda,docs,search,hub,sync"
-                DO_NOTES=0; DO_AGENDA=0; DO_DOCS=0; DO_SEARCH=0; DO_HUB=0; DO_SYNC=0
+                [[ -n "${1:-}" ]] || die "--only precisa de uma lista: notes,agenda,docs,search,logseq,hub,sync"
+                DO_NOTES=0; DO_AGENDA=0; DO_DOCS=0; DO_SEARCH=0; DO_HUB=0; DO_SYNC=0; DO_LOGSEQ=0
                 local item
                 local IFS=,
                 for item in $1; do
@@ -640,9 +663,10 @@ parse_args() {
                         agenda)  DO_AGENDA=1 ;;
                         docs)    DO_DOCS=1 ;;
                         search)  DO_SEARCH=1 ;;
+                        logseq)  DO_LOGSEQ=1 ;;
                         hub)     DO_HUB=1 ;;
                         sync)    DO_SYNC=1 ;;
-                        *) die "--only não conhece '$item' (use notes, agenda, docs, search, hub, sync)" ;;
+                        *) die "--only não conhece '$item' (use notes, agenda, docs, search, logseq, hub, sync)" ;;
                     esac
                 done
                 unset IFS
@@ -725,6 +749,7 @@ Mudou código de algum projeto? Rode de novo:
   ./scripts/install-kde-arch.sh --only agenda
   ./scripts/install-kde-arch.sh --only docs
   ./scripts/install-kde-arch.sh --only search
+  ./scripts/install-kde-arch.sh --only logseq
 
 A regra .cursor/rules/bash-installer.mdc existe para lembrar de atualizar este
 script sempre que um projeto passar a instalar algo novo.
@@ -766,6 +791,7 @@ main() {
         install_docs
     fi
     [[ "$DO_SEARCH" -eq 1 ]] && install_search
+    [[ "$DO_LOGSEQ" -eq 1 ]] && install_logseq
     [[ "$DO_HUB" -eq 1 ]]    && install_hub
 
     if [[ "$DO_WIDGETS" -eq 1 ]]; then

@@ -46,3 +46,9 @@ agenda/.fossify/
 agenda/fastlane/report.xml
 agenda/fastlane/fastlane.json
 agenda/keystore.properties
+
+# ---- Logseq: fork do Logseq versionado aqui ----
+# O CI do upstream (build de release, mobile, fastlane) não roda por nós; os
+# arquivos ficam no disco, mas não entram no repo. O build (static/, node_modules/,
+# .shadow-cljs/) é ignorado pelo .gitignore do próprio fork.
+logseq/.github/workflows/
