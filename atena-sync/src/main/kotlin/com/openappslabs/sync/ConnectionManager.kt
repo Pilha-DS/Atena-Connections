@@ -17,19 +17,21 @@
 package com.openappslabs.sync
 
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.min
+import kotlin.math.pow
 
 enum class LinkKind {
     LAN,
     WIFI_DIRECT,
     BLUETOOTH,
-    HUB,
-    CELLULAR
+    HUB_WIFI,
+    HUB_CELLULAR
 }
 
 enum class SyncOperation {
-    /** Light text/notes sync — may fall back to hub; never prefers cellular. */
+    /** Light text/notes/agenda sync — may fall back to hub. */
     JOTTER_TEXT,
-    /** Heavy media — never uses cellular or metered hub paths. */
+    /** Heavy media — never uses cellular hub paths. */
     HEAVY
 }
 
@@ -40,6 +42,9 @@ data class LinkCandidate(
     val latencyMs: Long? = null,
     val successCount: Long = 0,
     val failCount: Long = 0,
+    val consecutiveFailures: Int = 0,
+    /** Epoch ms; while now < nextProbeAt the link stays out of the ladder. */
+    val nextProbeAt: Long = 0L,
     val batteryImpact: Int = 0,
     val label: String = "",
     val peerHost: String? = null,
@@ -53,20 +58,26 @@ data class LinkCandidate(
             return successCount.toDouble() / total.toDouble()
         }
 
-    /** Lower is cheaper. Cellular is always last. */
+    /** Ladder tier: lower is tried first. */
+    val tier: Int
+        get() = when (kind) {
+            LinkKind.LAN -> 0
+            LinkKind.WIFI_DIRECT -> 1
+            LinkKind.BLUETOOTH -> 2
+            LinkKind.HUB_WIFI -> 3
+            LinkKind.HUB_CELLULAR -> 4
+        }
+
+    /** Lower is cheaper (kept for API DTO compatibility). */
     val cost: Int
         get() = when (kind) {
             LinkKind.LAN -> 0
             LinkKind.WIFI_DIRECT -> 1
             LinkKind.BLUETOOTH -> 2
-            LinkKind.HUB -> 8
-            LinkKind.CELLULAR -> 100
+            LinkKind.HUB_WIFI -> 8
+            LinkKind.HUB_CELLULAR -> 100
         }
 
-    /**
-     * Higher is better. Prefers low cost, then low latency, then stability.
-     * Unavailable links score as null.
-     */
     fun score(): Double? {
         if (!available) return null
         val latencyScore = latencyMs?.let { 1_000.0 / (1_000.0 + it) } ?: 0.5
@@ -88,15 +99,30 @@ data class LinkCandidate(
 }
 
 /**
- * Ranks transports for each operation. Phase 1 only has LAN peers and hub;
- * Wi-Fi Direct / Bluetooth / cellular slots exist for the policy but stay empty.
+ * Ranks transports with a lexicographic ladder: tier, then latency.
+ * Failures apply exponential backoff via [LinkCandidate.nextProbeAt].
  */
-class ConnectionManager {
+class ConnectionManager(
+    private val policy: TransportPolicy = TransportPolicy()
+) {
 
     private val links = ConcurrentHashMap<String, LinkCandidate>()
 
+    fun policy(): TransportPolicy = policy
+
     fun upsert(link: LinkCandidate) {
-        links[link.id] = link
+        val existing = links[link.id]
+        links[link.id] = if (existing == null) {
+            link
+        } else {
+            link.copy(
+                successCount = existing.successCount,
+                failCount = existing.failCount,
+                consecutiveFailures = existing.consecutiveFailures,
+                nextProbeAt = existing.nextProbeAt,
+                latencyMs = link.latencyMs ?: existing.latencyMs
+            )
+        }
     }
 
     fun remove(id: String) {
@@ -108,49 +134,71 @@ class ConnectionManager {
             current.copy(
                 available = true,
                 latencyMs = latencyMs ?: current.latencyMs,
-                successCount = current.successCount + 1
+                successCount = current.successCount + 1,
+                consecutiveFailures = 0,
+                nextProbeAt = 0L
             )
         }
     }
 
-    fun recordFailure(id: String) {
+    fun recordFailure(id: String, nowMs: Long = System.currentTimeMillis()) {
         links.computeIfPresent(id) { _, current ->
+            val failures = current.consecutiveFailures + 1
+            val capMs = if (current.kind == LinkKind.HUB_WIFI || current.kind == LinkKind.HUB_CELLULAR) {
+                HUB_BACKOFF_CAP_MS
+            } else {
+                BACKOFF_CAP_MS
+            }
+            val delayMs = min(capMs, BACKOFF_BASE_MS * 2.0.pow((failures - 1).coerceAtMost(5)).toLong())
             current.copy(
                 failCount = current.failCount + 1,
-                available = current.kind == LinkKind.HUB || current.failCount + 1 < 3
+                consecutiveFailures = failures,
+                nextProbeAt = nowMs + delayMs,
+                available = true
             )
         }
     }
 
-    fun all(): List<LinkCandidate> = links.values.sortedByDescending { it.score() ?: Double.NEGATIVE_INFINITY }
+    fun all(): List<LinkCandidate> = links.values.sortedWith(ladderComparator())
 
-    fun bestFor(operation: SyncOperation): LinkCandidate? {
-        val ranked = all().mapNotNull { link ->
-            val score = link.score() ?: return@mapNotNull null
+    /**
+     * Enabled + available + past backoff, ordered for failover in one tick.
+     */
+    fun ranked(operation: SyncOperation, nowMs: Long = System.currentTimeMillis()): List<LinkCandidate> {
+        return links.values.mapNotNull { link ->
+            if (!link.available) return@mapNotNull null
+            if (!policy.isEnabled(link.kind)) return@mapNotNull null
+            if (link.nextProbeAt > nowMs) return@mapNotNull null
             if (!allowed(operation, link.kind)) return@mapNotNull null
-            link to score
-        }.sortedByDescending { it.second }
-        return ranked.firstOrNull()?.first
+            link
+        }.sortedWith(ladderComparator())
     }
+
+    fun bestFor(operation: SyncOperation, nowMs: Long = System.currentTimeMillis()): LinkCandidate? =
+        ranked(operation, nowMs).firstOrNull()
 
     fun preferredId(operation: SyncOperation): String? = bestFor(operation)?.id
 
     private fun allowed(operation: SyncOperation, kind: LinkKind): Boolean = when (operation) {
-        SyncOperation.HEAVY -> kind != LinkKind.CELLULAR && kind != LinkKind.HUB
-        SyncOperation.JOTTER_TEXT -> {
-            // Never pick cellular when any unmetered local link exists.
-            if (kind == LinkKind.CELLULAR) {
-                all().none { it.available && it.kind in LOCAL_KINDS }
-            } else {
-                true
-            }
-        }
+        SyncOperation.HEAVY -> kind != LinkKind.HUB_CELLULAR
+        SyncOperation.JOTTER_TEXT -> true
     }
 
+    private fun ladderComparator(): Comparator<LinkCandidate> =
+        compareBy<LinkCandidate> { it.tier }
+            .thenBy { it.latencyMs ?: Long.MAX_VALUE / 4 }
+            .thenByDescending { it.stability }
+
     companion object {
-        private val LOCAL_KINDS = setOf(LinkKind.LAN, LinkKind.WIFI_DIRECT, LinkKind.BLUETOOTH)
+        private const val BACKOFF_BASE_MS = 5_000L
+        private const val BACKOFF_CAP_MS = 120_000L
+        private const val HUB_BACKOFF_CAP_MS = 30_000L
 
         fun lanId(peerDeviceId: String) = "lan:$peerDeviceId"
-        const val HUB_ID = "hub"
+        const val HUB_WIFI_ID = "hub_wifi"
+        const val HUB_CELLULAR_ID = "hub_cellular"
+
+        /** @deprecated Prefer [HUB_WIFI_ID] / [HUB_CELLULAR_ID]. Kept for callers mid-migration. */
+        const val HUB_ID = HUB_WIFI_ID
     }
 }

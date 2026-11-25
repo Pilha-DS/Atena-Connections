@@ -19,7 +19,9 @@ package com.openappslabs.sync
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.engine.cio.CIO
+import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.client.plugins.timeout
 import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
@@ -45,19 +47,24 @@ class RemoteSyncClient {
     private val http = HttpClient(CIO) {
         expectSuccess = false
         install(ContentNegotiation) { json(json) }
-        engine {
-            requestTimeout = 30_000
+        install(HttpTimeout) {
+            connectTimeoutMillis = 2_000
+            requestTimeoutMillis = 15_000
+            socketTimeoutMillis = 15_000
         }
     }
 
     suspend fun sync(
         baseUrl: String,
         token: String,
-        request: SyncRequest
+        request: SyncRequest,
+        path: String = PATH_JOTTER,
+        timeoutMs: Long = TIMEOUT_HUB_MS
     ): Pair<SyncResponse, Long> {
         val started = System.nanoTime()
-        val url = baseUrl.trimEnd('/') + "/api/v1/sync"
+        val url = baseUrl.trimEnd('/') + path
         val response = http.post(url) {
+            timeout { requestTimeoutMillis = timeoutMs }
             header(HttpHeaders.Authorization, "Bearer $token")
             contentType(ContentType.Application.Json)
             setBody(request)
@@ -71,12 +78,72 @@ class RemoteSyncClient {
             throw RemoteSyncException("remote sync failed: HTTP ${response.status.value} $body")
         }
         val payload = response.body<SyncResponse>()
-        log.debug("remote sync ok in {} ms cursor={}", latencyMs, payload.cursor)
+        log.debug("remote sync ok in {} ms cursor={} path={}", latencyMs, payload.cursor, path)
         return payload to latencyMs
+    }
+
+    suspend fun syncAgenda(
+        baseUrl: String,
+        token: String,
+        request: AgendaSyncRequest,
+        path: String = PATH_AGENDA,
+        timeoutMs: Long = TIMEOUT_HUB_MS
+    ): Pair<AgendaSyncResponse, Long> {
+        val started = System.nanoTime()
+        val url = baseUrl.trimEnd('/') + path
+        val response = http.post(url) {
+            timeout { requestTimeoutMillis = timeoutMs }
+            header(HttpHeaders.Authorization, "Bearer $token")
+            contentType(ContentType.Application.Json)
+            setBody(request)
+        }
+        val latencyMs = (System.nanoTime() - started) / 1_000_000L
+        if (response.status == HttpStatusCode.Unauthorized) {
+            throw RemoteSyncException("unauthorized")
+        }
+        if (response.status.value >= 400) {
+            val body = runCatching { response.bodyAsText() }.getOrDefault("")
+            throw RemoteSyncException("remote agenda sync failed: HTTP ${response.status.value} $body")
+        }
+        return response.body<AgendaSyncResponse>() to latencyMs
+    }
+
+    suspend fun syncAgendaTimers(
+        baseUrl: String,
+        token: String,
+        request: AgendaTimerSyncRequest,
+        path: String = PATH_AGENDA_TIMERS,
+        timeoutMs: Long = TIMEOUT_HUB_MS
+    ): Pair<AgendaTimerSyncResponse, Long> {
+        val started = System.nanoTime()
+        val url = baseUrl.trimEnd('/') + path
+        val response = http.post(url) {
+            timeout { requestTimeoutMillis = timeoutMs }
+            header(HttpHeaders.Authorization, "Bearer $token")
+            contentType(ContentType.Application.Json)
+            setBody(request)
+        }
+        val latencyMs = (System.nanoTime() - started) / 1_000_000L
+        if (response.status == HttpStatusCode.Unauthorized) {
+            throw RemoteSyncException("unauthorized")
+        }
+        if (response.status.value >= 400) {
+            val body = runCatching { response.bodyAsText() }.getOrDefault("")
+            throw RemoteSyncException("remote agenda-timers sync failed: HTTP ${response.status.value} $body")
+        }
+        return response.body<AgendaTimerSyncResponse>() to latencyMs
     }
 
     fun close() {
         http.close()
+    }
+
+    companion object {
+        const val PATH_JOTTER = "/api/v1/sync"
+        const val PATH_AGENDA = "/api/v1/tools/agenda/sync"
+        const val PATH_AGENDA_TIMERS = "/api/v1/tools/agenda/timers/sync"
+        const val TIMEOUT_LAN_MS = 3_000L
+        const val TIMEOUT_HUB_MS = 15_000L
     }
 }
 

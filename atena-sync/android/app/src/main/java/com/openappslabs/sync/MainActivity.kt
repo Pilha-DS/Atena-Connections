@@ -2,49 +2,1001 @@
  * Copyright (c) 2026 Open Apps Labs
  *
  * This file is part of Atena Sync
- *
- * Atena Sync is free software: you can redistribute it and/or modify it under the terms of the
- * GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.
- *
- * Atena Sync is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
- * without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
- * See the GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License along with Atena Sync.
- * If not, see <https://www.gnu.org/licenses/>.
  */
 
 package com.openappslabs.sync
 
 import android.app.Activity
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.text.InputType
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
+/**
+ * Desktop-parity console: sidebar Dashboard / Sync / Apps + horizontal submenus.
+ */
 class MainActivity : Activity() {
+    private enum class Master { Dashboard, Sync, Apps }
+    private enum class SyncTab { Devices, Requests, Manual, Transports }
+    private enum class AppsTab { Connected, Streams }
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private var master = Master.Dashboard
+    private var syncTab = SyncTab.Devices
+    private var appsTab = AppsTab.Connected
+    private var refreshInFlight = false
+
+    private lateinit var masterBar: LinearLayout
+    private lateinit var submenuBar: LinearLayout
+    private lateinit var contentBox: LinearLayout
+    private lateinit var statusDot: View
+    private lateinit var statusText: TextView
+
+    private var lastStatus: StatusResponse? = null
+    private var lastPair: PairStatusResponse? = null
+    private var lastHistory: List<SyncHistorySample> = emptyList()
+    private var lastInstances: List<InstanceDto> = emptyList()
+    private var hubUrlDraft: String = ""
+    private var hubTokenDraft: String = ""
+    private var manualTokenDraft: String = ""
+
+    private val refresh = object : Runnable {
+        override fun run() {
+            refreshAsync()
+            handler.postDelayed(this, 8_000L)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(48, 48, 48, 48)
+            setBackgroundColor(color(R.color.bg))
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
         }
-        val info = TextView(this).apply {
-            text = "Atena Sync ${BuildInfo.VERSION}\nLoopback: http://127.0.0.1:$DEFAULT_LOOPBACK_PORT\nLAN: $DEFAULT_LAN_PORT"
-            textSize = 16f
+
+        val statusBarPad = run {
+            val resId = resources.getIdentifier("status_bar_height", "dimen", "android")
+            if (resId > 0) resources.getDimensionPixelSize(resId) else dp(28)
         }
-        val start = Button(this).apply {
-            text = getString(R.string.start_service)
-            setOnClickListener { SyncForegroundService.start(this@MainActivity) }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(color(R.color.surface_elevated))
+            setPadding(dp(16), statusBarPad + dp(8), dp(16), dp(10))
         }
-        val stop = Button(this).apply {
-            text = getString(R.string.stop_service)
-            setOnClickListener { SyncForegroundService.stop(this@MainActivity) }
+        header.addView(
+            TextView(this).apply {
+                text = "Atena Sync"
+                setTextColor(color(R.color.text_primary))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+                typeface = Typeface.DEFAULT_BOLD
+            }
+        )
+        header.addView(
+            TextView(this).apply {
+                text = "Console local"
+                setTextColor(color(R.color.text_muted))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setPadding(0, dp(2), 0, dp(12))
+            }
+        )
+        masterBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            weightSum = 3f
         }
-        root.addView(info)
-        root.addView(start)
-        root.addView(stop)
+        header.addView(masterBar)
+        root.addView(header)
+        rebuildMasterBar()
+
+        submenuBar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(color(R.color.surface_elevated))
+            setPadding(dp(12), dp(8), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        root.addView(submenuBar)
+        root.addView(divider())
+
+        val statusRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(10), dp(16), dp(4))
+        }
+        statusDot = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(8), dp(8)).also { it.marginEnd = dp(8) }
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(color(R.color.text_muted))
+            }
+        }
+        statusText = TextView(this).apply {
+            text = "Iniciando…"
+            setTextColor(color(R.color.text_primary))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        }
+        statusRow.addView(statusDot)
+        statusRow.addView(statusText)
+        root.addView(statusRow)
+
+        contentBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(20))
+        }
+        root.addView(
+            ScrollView(this).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    0,
+                    1f
+                )
+                addView(contentBox)
+            }
+        )
+
         setContentView(root)
-        SyncForegroundService.start(this)
+
+        rebuildSubmenu()
+        renderContent()
+
+        runCatching { SyncForegroundService.start(this) }
+            .onFailure {
+                statusText.text = "Falha ao iniciar"
+                (statusDot.background as? GradientDrawable)?.setColor(color(R.color.danger))
+            }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        handler.post(refresh)
+    }
+
+    override fun onPause() {
+        handler.removeCallbacks(refresh)
+        super.onPause()
+    }
+
+    private fun rebuildMasterBar() {
+        masterBar.removeAllViews()
+        Master.entries.forEach { section ->
+            val selected = master == section
+            val label = when (section) {
+                Master.Dashboard -> "Dashboard"
+                Master.Sync -> "Sync"
+                Master.Apps -> "Apps"
+            }
+            val cell = TextView(this).apply {
+                text = label
+                gravity = Gravity.CENTER
+                setPadding(dp(8), dp(10), dp(8), dp(10))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                setTextColor(if (selected) color(R.color.on_accent) else color(R.color.text_primary))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(8).toFloat()
+                    setColor(if (selected) color(R.color.accent) else color(R.color.surface))
+                }
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    .also { it.marginEnd = dp(6) }
+                setOnClickListener {
+                    master = section
+                    rebuildMasterBar()
+                    rebuildSubmenu()
+                    renderContent()
+                }
+            }
+            masterBar.addView(cell)
+        }
+    }
+
+    private fun rebuildSubmenu() {
+        submenuBar.removeAllViews()
+        val tabs: List<Pair<String, () -> Unit>> = when (master) {
+            Master.Dashboard -> listOf("Visão geral" to {})
+            Master.Sync -> listOf(
+                "Dispositivos" to { syncTab = SyncTab.Devices },
+                "Pedidos" to { syncTab = SyncTab.Requests },
+                "Manual" to { syncTab = SyncTab.Manual },
+                "Transportes" to { syncTab = SyncTab.Transports }
+            )
+            Master.Apps -> listOf(
+                "Conectados" to { appsTab = AppsTab.Connected },
+                "Streams" to { appsTab = AppsTab.Streams }
+            )
+        }
+        val selectedIndex = when (master) {
+            Master.Dashboard -> 0
+            Master.Sync -> syncTab.ordinal
+            Master.Apps -> appsTab.ordinal
+        }
+        // 2-column chip grid so every submenu label stays fully visible on phone.
+        val columns = if (tabs.size <= 2) tabs.size.coerceAtLeast(1) else 2
+        var row: LinearLayout? = null
+        tabs.forEachIndexed { index, (label, onSelect) ->
+            if (index % columns == 0) {
+                row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    weightSum = columns.toFloat()
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).also { if (index > 0) it.topMargin = dp(8) }
+                }
+                submenuBar.addView(row)
+            }
+            val selected = index == selectedIndex
+            val chip = TextView(this).apply {
+                text = label
+                gravity = Gravity.CENTER
+                setPadding(dp(8), dp(12), dp(8), dp(12))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                setTextColor(if (selected) color(R.color.on_accent) else color(R.color.text_primary))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(8).toFloat()
+                    setColor(if (selected) color(R.color.accent) else color(R.color.surface))
+                    setStroke(dp(1), color(R.color.outline))
+                }
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    .also {
+                        if (index % columns < columns - 1) it.marginEnd = dp(8)
+                    }
+                setOnClickListener {
+                    onSelect()
+                    rebuildSubmenu()
+                    renderContent()
+                }
+            }
+            row!!.addView(chip)
+        }
+    }
+
+    private fun refreshAsync() {
+        if (refreshInFlight) return
+        val server = SyncApp.serverOrNull()
+        if (server == null) {
+            statusText.text = "Serviço iniciando…"
+            (statusDot.background as? GradientDrawable)?.setColor(color(R.color.text_muted))
+            return
+        }
+        refreshInFlight = true
+        uiScope.launch {
+            val snap = withContext(Dispatchers.IO) {
+                runCatching {
+                    Triple(
+                        server.statusSnapshot(),
+                        server.pairing()?.status(),
+                        server.orchestrator()?.activity()?.history(200).orEmpty()
+                    ) to server.instances()?.listLocal().orEmpty()
+                }.getOrNull()
+            }
+            refreshInFlight = false
+            if (snap == null) {
+                statusText.text = "Daemon ocupado…"
+                return@launch
+            }
+            val (triple, instances) = snap
+            lastStatus = triple.first
+            lastPair = triple.second
+            lastHistory = triple.third
+            lastInstances = instances
+            if (hubUrlDraft.isBlank()) {
+                hubUrlDraft = triple.first?.hubUrl.orEmpty()
+            }
+            statusText.text = "Daemon online"
+            (statusDot.background as? GradientDrawable)?.setColor(color(R.color.ok))
+            renderContent()
+        }
+    }
+
+    private fun renderContent() {
+        contentBox.removeAllViews()
+        when (master) {
+            Master.Dashboard -> renderDashboard()
+            Master.Sync -> when (syncTab) {
+                SyncTab.Devices -> renderDevices()
+                SyncTab.Requests -> renderRequests()
+                SyncTab.Manual -> renderManual()
+                SyncTab.Transports -> renderTransports()
+            }
+            Master.Apps -> when (appsTab) {
+                AppsTab.Connected -> renderAppsConnected()
+                AppsTab.Streams -> renderStreams()
+            }
+        }
+    }
+
+    private fun renderDashboard() {
+        val status = lastStatus
+        contentBox.addView(title("Dashboard"))
+        contentBox.addView(
+            muted(
+                "${status?.deviceName?.ifBlank { "este aparelho" } ?: "…"} · v${status?.version ?: "—"}"
+            )
+        )
+        contentBox.addView(spacer(12))
+        val chips = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            weightSum = 4f
+        }
+        chips.addView(statChip("Peers", "${status?.peers?.size ?: 0}", 1f))
+        chips.addView(statChip("Hub", if (status?.hubConfigured == true) "ativo" else "off", 1f))
+        chips.addView(statChip("Canal", status?.preferredLink ?: "—", 1f))
+        chips.addView(statChip("Rede", humanNetwork(status?.network.orEmpty()), 1f))
+        contentBox.addView(chips)
+        contentBox.addView(spacer(16))
+        contentBox.addView(section("Sincronizações"))
+        contentBox.addView(muted("Atividade por stream desde o início do daemon"))
+        contentBox.addView(spacer(8))
+        contentBox.addView(
+            HistoryChartView(this, lastHistory).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    dp(180)
+                )
+                background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_card)
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+            }
+        )
+        contentBox.addView(spacer(8))
+        contentBox.addView(muted("jotter · agenda · agenda-timers"))
+    }
+
+    private fun renderDevices() {
+        contentBox.addView(title("Dispositivos linkados"))
+        val pair = lastPair
+        val card = cardColumn()
+        if (pair == null || pair.pairedDevices.isEmpty()) {
+            card.addView(emptyHint("Nenhum dispositivo linkado ainda."))
+        } else {
+            pair.pairedDevices.forEachIndexed { i, peer ->
+                if (i > 0) card.addView(thinDivider())
+                card.addView(
+                    deviceRow(
+                        peer.deviceName.ifBlank { peer.deviceId },
+                        pairedSubtitle(peer.host, peer.port)
+                    )
+                )
+            }
+        }
+        contentBox.addView(card)
+        contentBox.addView(spacer(16))
+        contentBox.addView(title("Na mesma Wi‑Fi"))
+        val nearbyCard = cardColumn()
+        val unpaired = pair?.nearby?.filter { !it.paired }.orEmpty()
+        if (unpaired.isEmpty()) {
+            nearbyCard.addView(
+                emptyHint("Nenhum peer na Wi‑Fi. PC e celular precisam da mesma rede (não guest/VLAN).")
+            )
+        } else {
+            unpaired.forEachIndexed { i, peer ->
+                if (i > 0) nearbyCard.addView(thinDivider())
+                nearbyCard.addView(
+                    deviceRow(
+                        peer.deviceName.ifBlank { peer.deviceId },
+                        "Visível · ${peer.host}:${peer.port}"
+                    ) {
+                        addView(
+                            primaryButton("Linkar") {
+                                runPairAction("request", peer.deviceId)
+                            }
+                        )
+                    }
+                )
+            }
+        }
+        contentBox.addView(nearbyCard)
+    }
+
+    private fun renderRequests() {
+        contentBox.addView(title("Pedidos para aceitar"))
+        val pair = lastPair
+        val inbox = cardColumn()
+        if (pair == null || pair.inbox.isEmpty()) {
+            inbox.addView(emptyHint("Nenhum pedido agora."))
+        } else {
+            pair.inbox.forEachIndexed { i, offer ->
+                if (i > 0) inbox.addView(thinDivider())
+                inbox.addView(
+                    deviceRow(
+                        offer.fromDeviceName.ifBlank { offer.fromDeviceId },
+                        "Quer linkar · ${fmt(offer.at)}"
+                    ) {
+                        addView(
+                            primaryButton("Aceitar") {
+                                runPairAction("accept", offer.fromDeviceId)
+                            }.also { (it.layoutParams as LinearLayout.LayoutParams).weight = 1f }
+                        )
+                        addView(spacerH(8))
+                        addView(
+                            dangerButton("Recusar") {
+                                runPairAction("reject", offer.fromDeviceId)
+                            }.also { (it.layoutParams as LinearLayout.LayoutParams).weight = 1f }
+                        )
+                    }
+                )
+            }
+        }
+        contentBox.addView(inbox)
+        contentBox.addView(spacer(16))
+        contentBox.addView(title("Pedidos enviados"))
+        val out = cardColumn()
+        if (pair == null || pair.outgoing.isEmpty()) {
+            out.addView(emptyHint("Nada pendente."))
+        } else {
+            pair.outgoing.forEachIndexed { i, offer ->
+                if (i > 0) out.addView(thinDivider())
+                out.addView(
+                    deviceRow(
+                        "Aguardando aceite",
+                        "${offer.fromDeviceName.ifBlank { "peer" }} · ${fmt(offer.at)}"
+                    )
+                )
+            }
+        }
+        contentBox.addView(out)
+    }
+
+    private fun renderManual() {
+        contentBox.addView(title("Linkar manualmente"))
+        contentBox.addView(muted("Cole o token do outro Atena Sync (mesmo valor nos dois)."))
+        contentBox.addView(spacer(10))
+        val card = cardColumn()
+        card.setPadding(dp(14), dp(14), dp(14), dp(14))
+        card.addView(muted("Token deste aparelho"))
+        card.addView(
+            TextView(this).apply {
+                text = SyncApp.serverOrNull()?.token?.ifBlank { "—" } ?: "—"
+                typeface = Typeface.MONOSPACE
+                setTextColor(color(R.color.text_primary))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setPadding(0, dp(4), 0, dp(12))
+            }
+        )
+        val input = EditText(this).apply {
+            setText(manualTokenDraft)
+            hint = "Token do outro dispositivo"
+            setHintTextColor(color(R.color.text_muted))
+            setTextColor(color(R.color.text_primary))
+            inputType = InputType.TYPE_CLASS_TEXT
+            background = fieldBg()
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            addTextChangedListener(SimpleWatcher { manualTokenDraft = it })
+        }
+        card.addView(input)
+        card.addView(spacer(10))
+        card.addView(
+            primaryButton("Aplicar token") {
+                val token = manualTokenDraft.trim()
+                if (token.length < 8) {
+                    toast("Token muito curto")
+                    return@primaryButton
+                }
+                val db = SyncApp.serverOrNull()?.database() ?: run {
+                    toast("Serviço não está pronto")
+                    return@primaryButton
+                }
+                uiScope.launch {
+                    val ok = withContext(Dispatchers.IO) {
+                        runCatching {
+                            db.setAuthToken(token)
+                            PairingPrefs.saveToken(this@MainActivity, token)
+                            true
+                        }.getOrDefault(false)
+                    }
+                    toast(if (ok) "Token atualizado" else "Falha ao salvar token")
+                    refreshAsync()
+                }
+            }
+        )
+        contentBox.addView(card)
+    }
+
+    private fun renderTransports() {
+        val status = lastStatus
+        contentBox.addView(title("Transportes"))
+        contentBox.addView(muted("Rede atual: ${humanNetwork(status?.network.orEmpty())}"))
+        contentBox.addView(spacer(10))
+        val card = cardColumn()
+        val transports = status?.transports.orEmpty()
+        if (transports.isEmpty()) {
+            card.addView(emptyHint("Carregando transportes…"))
+        } else {
+            transports.forEachIndexed { i, t ->
+                if (i > 0) card.addView(thinDivider())
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(14), dp(10), dp(14), dp(10))
+                }
+                val texts = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                texts.addView(
+                    TextView(this).apply {
+                        text = humanTransport(t.id)
+                        setTextColor(color(R.color.text_primary))
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                    }
+                )
+                texts.addView(
+                    TextView(this).apply {
+                        text = transportDetail(t)
+                        setTextColor(color(R.color.text_muted))
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                    }
+                )
+                row.addView(texts)
+                row.addView(
+                    Switch(this).apply {
+                        isChecked = t.enabled
+                        isEnabled = t.implemented
+                        setOnCheckedChangeListener { _, checked ->
+                            setTransport(t.id, checked)
+                        }
+                    }
+                )
+                card.addView(row)
+            }
+        }
+        contentBox.addView(card)
+        contentBox.addView(spacer(16))
+        contentBox.addView(title("Hub (fallback internet)"))
+        val hubCard = cardColumn()
+        hubCard.setPadding(dp(14), dp(14), dp(14), dp(14))
+        val url = EditText(this).apply {
+            setText(hubUrlDraft)
+            hint = "URL do hub"
+            setHintTextColor(color(R.color.text_muted))
+            setTextColor(color(R.color.text_primary))
+            background = fieldBg()
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            addTextChangedListener(SimpleWatcher { hubUrlDraft = it })
+        }
+        val token = EditText(this).apply {
+            setText(hubTokenDraft)
+            hint = "Token do hub"
+            setHintTextColor(color(R.color.text_muted))
+            setTextColor(color(R.color.text_primary))
+            background = fieldBg()
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            addTextChangedListener(SimpleWatcher { hubTokenDraft = it })
+        }
+        hubCard.addView(url)
+        hubCard.addView(spacer(8))
+        hubCard.addView(token)
+        hubCard.addView(spacer(10))
+        hubCard.addView(
+            primaryButton("Salvar hub") {
+                val db = SyncApp.serverOrNull()?.database() ?: run {
+                    toast("Serviço não está pronto")
+                    return@primaryButton
+                }
+                uiScope.launch {
+                    withContext(Dispatchers.IO) {
+                        db.setHub(
+                            hubUrlDraft.trim().ifBlank { null },
+                            hubTokenDraft.trim().ifBlank { null }
+                        )
+                        SyncApp.serverOrNull()?.orchestrator()?.refreshHubLink()
+                    }
+                    toast("Hub salvo")
+                    refreshAsync()
+                }
+            }
+        )
+        contentBox.addView(hubCard)
+    }
+
+    private fun renderAppsConnected() {
+        contentBox.addView(title("Apps conectados"))
+        val card = cardColumn()
+        val apps = lastStatus?.apps.orEmpty()
+        if (apps.isEmpty() && lastInstances.isEmpty()) {
+            card.addView(emptyHint("Nenhum app sincronizou ainda. Abra Jotter ou Agenda."))
+        } else {
+            apps.forEachIndexed { i, app ->
+                if (i > 0) card.addView(thinDivider())
+                card.addView(
+                    deviceRow(
+                        "${app.deviceName.ifBlank { app.deviceId }} · ${app.stream}",
+                        "${app.lastPushed}↑ ${app.lastPulled}↓ · ${fmt(app.lastSyncAt)}"
+                    )
+                )
+            }
+        }
+        contentBox.addView(card)
+        if (lastInstances.isNotEmpty()) {
+            contentBox.addView(spacer(16))
+            contentBox.addView(title("Instâncias registradas"))
+            val instCard = cardColumn()
+            lastInstances.forEachIndexed { i, inst ->
+                if (i > 0) instCard.addView(thinDivider())
+                instCard.addView(
+                    deviceRow(
+                        inst.name.ifBlank { inst.instanceId },
+                        "markers: ${inst.markers.joinToString().ifBlank { "—" }} · ${inst.deviceId.take(8)}"
+                    )
+                )
+            }
+            contentBox.addView(instCard)
+        }
+    }
+
+    private fun renderStreams() {
+        contentBox.addView(title("Streams"))
+        val card = cardColumn()
+        val streams = lastStatus?.streams.orEmpty()
+        if (streams.isEmpty()) {
+            card.addView(emptyHint("Sem dados de stream ainda."))
+        } else {
+            streams.forEachIndexed { i, stream ->
+                if (i > 0) card.addView(thinDivider())
+                val via = when {
+                    stream.lastVia.isBlank() -> "—"
+                    stream.lastTarget.isBlank() -> stream.lastVia
+                    else -> "${stream.lastVia} → ${stream.lastTarget}"
+                }
+                card.addView(
+                    deviceRow(
+                        stream.id,
+                        buildString {
+                            append(if (stream.lastSyncAt > 0) fmt(stream.lastSyncAt) else "ainda não")
+                            append(" · ")
+                            append(if (stream.lastOk) "ok" else "erro")
+                            append(" · ")
+                            append(via)
+                        }
+                    )
+                )
+            }
+        }
+        contentBox.addView(card)
+        val r = lastStatus?.replicas
+        if (r != null) {
+            contentBox.addView(spacer(10))
+            contentBox.addView(
+                muted("Réplicas · notes ${r.notes} · events ${r.events} · timers ${r.timers}")
+            )
+        }
+    }
+
+    private fun setTransport(id: String, enabled: Boolean) {
+        val server = SyncApp.serverOrNull() ?: return
+        uiScope.launch {
+            withContext(Dispatchers.IO) {
+                val policy = server.connections()?.policy() ?: return@withContext
+                policy.apply(mapOf(id to enabled))
+                server.database()?.let { policy.persist(it) }
+            }
+            toast("Transportes atualizados")
+            refreshAsync()
+        }
+    }
+
+    private fun runPairAction(kind: String, deviceId: String) {
+        val pairing = SyncApp.serverOrNull()?.pairing() ?: run {
+            toast("Serviço não está pronto")
+            return
+        }
+        uiScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                when (kind) {
+                    "request" -> pairing.requestLink(deviceId)
+                    "accept" -> pairing.accept(deviceId)
+                    "reject" -> pairing.reject(deviceId)
+                    else -> PairActionResponse(ok = false, message = "ação desconhecida")
+                }
+            }
+            toast(result.message)
+            refreshAsync()
+        }
+    }
+
+    private fun title(text: String): TextView =
+        TextView(this).apply {
+            this.text = text
+            setTextColor(color(R.color.text_primary))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, 0, 0, dp(8))
+        }
+
+    private fun section(text: String): TextView =
+        TextView(this).apply {
+            this.text = text
+            setTextColor(color(R.color.text_primary))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            typeface = Typeface.DEFAULT_BOLD
+        }
+
+    private fun muted(text: String): TextView =
+        TextView(this).apply {
+            this.text = text
+            setTextColor(color(R.color.text_muted))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        }
+
+    private fun emptyHint(text: String): TextView =
+        TextView(this).apply {
+            this.text = text
+            setTextColor(color(R.color.text_muted))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setPadding(dp(14), dp(16), dp(14), dp(16))
+        }
+
+    private fun cardColumn(): LinearLayout =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_card)
+        }
+
+    private fun deviceRow(
+        title: String,
+        subtitle: String,
+        actions: (LinearLayout.() -> Unit)? = null
+    ): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        row.addView(
+            TextView(this).apply {
+                text = title
+                setTextColor(color(R.color.text_primary))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                typeface = Typeface.DEFAULT_BOLD
+            }
+        )
+        row.addView(
+            TextView(this).apply {
+                text = subtitle
+                setTextColor(color(R.color.text_muted))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setPadding(0, dp(2), 0, if (actions != null) dp(10) else 0)
+            }
+        )
+        if (actions != null) {
+            val bar = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            bar.actions()
+            row.addView(bar)
+        }
+        return row
+    }
+
+    private fun statChip(label: String, value: String, weight: Float): View {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_chip)
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, weight)
+                .also { it.marginEnd = dp(6) }
+        }
+        box.addView(muted(label))
+        box.addView(
+            TextView(this).apply {
+                text = value
+                setTextColor(color(R.color.text_primary))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(0, dp(4), 0, 0)
+            }
+        )
+        return box
+    }
+
+    private fun primaryButton(label: String, onClick: () -> Unit): Button =
+        Button(this).apply {
+            text = label
+            isAllCaps = false
+            setTextColor(color(R.color.on_accent))
+            background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_button_primary)
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener { onClick() }
+        }
+
+    private fun dangerButton(label: String, onClick: () -> Unit): Button =
+        Button(this).apply {
+            text = label
+            isAllCaps = false
+            setTextColor(color(R.color.danger))
+            background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_button_danger)
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener { onClick() }
+        }
+
+    private fun fieldBg() = GradientDrawable().apply {
+        cornerRadius = dp(8).toFloat()
+        setStroke(dp(1), color(R.color.outline))
+        setColor(color(R.color.surface_elevated))
+    }
+
+    private fun divider(): View =
+        View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1))
+            setBackgroundColor(color(R.color.outline))
+        }
+
+    private fun thinDivider(): View =
+        View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1))
+                .also { it.marginStart = dp(14); it.marginEnd = dp(14) }
+            setBackgroundColor(color(R.color.outline))
+        }
+
+    private fun spacer(h: Int): View =
+        View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(h))
+        }
+
+    private fun spacerH(w: Int): View =
+        View(this).apply { layoutParams = LinearLayout.LayoutParams(dp(w), 1) }
+
+    private fun toast(msg: String) =
+        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+
+    private fun dp(value: Int): Int =
+        TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            value.toFloat(),
+            resources.displayMetrics
+        ).toInt()
+
+    private fun color(id: Int): Int = ContextCompat.getColor(this, id)
+
+    private fun pairedSubtitle(host: String, port: Int): String {
+        if (host.isNotBlank()) return "Linkado · $host:$port"
+        val viaHub = lastStatus?.preferredLink?.startsWith("hub") == true ||
+            lastStatus?.hubConfigured == true
+        return if (viaHub) {
+            "Linkado · sync via hub (LAN bloqueada nesta Wi‑Fi)"
+        } else {
+            "Linkado · offline na LAN (mesma Wi‑Fi necessária)"
+        }
+    }
+
+    private fun humanTransport(id: String): String = when (id) {
+        "lan" -> "LAN (Wi‑Fi local)"
+        "hub_wifi" -> "Hub via Wi‑Fi"
+        "hub_cellular" -> "Hub via celular"
+        "wifi_direct" -> "Wi‑Fi Direct"
+        "bluetooth" -> "Bluetooth"
+        else -> id
+    }
+
+    private fun transportDetail(t: TransportDto): String = when {
+        !t.implemented -> "Ainda não disponível"
+        !t.available -> when (t.reason) {
+            "no_peers" -> "Nenhum peer na rede"
+            "hub_not_configured" -> "Hub não configurado"
+            "wrong_network" -> "Rede incompatível"
+            else -> t.reason.ifBlank { "Indisponível" }
+        }
+        else -> "Disponível"
+    }
+
+    private fun humanNetwork(raw: String): String = when (raw) {
+        "wifi_or_ethernet", "wifi", "ethernet" -> "Wi‑Fi / Ethernet"
+        "cellular" -> "Celular"
+        "unknown", "" -> "—"
+        else -> raw
+    }
+
+    private fun fmt(epochMs: Long): String {
+        if (epochMs <= 0L) return "—"
+        return SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(epochMs))
+    }
+
+    private class SimpleWatcher(private val onChange: (String) -> Unit) : android.text.TextWatcher {
+        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+        override fun afterTextChanged(s: android.text.Editable?) {
+            onChange(s?.toString().orEmpty())
+        }
+    }
+
+    private class HistoryChartView(
+        context: android.content.Context,
+        private val samples: List<SyncHistorySample>
+    ) : View(context) {
+        private val colors = mapOf(
+            "jotter" to 0xFF3DAEE9.toInt(),
+            "agenda" to 0xFF27AE60.toInt(),
+            "agenda-timers" to 0xFFF39C12.toInt()
+        )
+        private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x33FFFFFF
+            strokeWidth = 1f
+            style = Paint.Style.STROKE
+        }
+        private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            strokeWidth = 4f
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val padL = 16f
+            val padR = 12f
+            val padT = 12f
+            val padB = 16f
+            val w = width - padL - padR
+            val h = height - padT - padB
+            if (w <= 0f || h <= 0f) return
+            for (i in 0..4) {
+                val y = padT + h * i / 4f
+                canvas.drawLine(padL, y, padL + w, y, gridPaint)
+            }
+            if (samples.isEmpty()) return
+            val tMin = samples.minOf { it.t }.toFloat()
+            val tMax = samples.maxOf { it.t }.toFloat().coerceAtLeast(tMin + 1f)
+            samples.groupBy { it.stream }.forEach { (stream, list) ->
+                val ordered = list.sortedBy { it.t }
+                var score = 0f
+                val points = ordered.map { sample ->
+                    if (sample.ok) {
+                        score += 1f + (sample.pushed + sample.pulled).coerceAtMost(20) * 0.05f
+                    } else {
+                        score = (score - 0.5f).coerceAtLeast(0f)
+                    }
+                    val x = padL + ((sample.t - tMin) / (tMax - tMin)) * w
+                    x to score
+                }
+                val maxScore = points.maxOf { it.second }.coerceAtLeast(1f)
+                val path = Path()
+                points.forEachIndexed { index, (x, rawY) ->
+                    val y = padT + h - (rawY / maxScore) * h
+                    if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                }
+                linePaint.color = colors[stream] ?: 0xFFB0B3B8.toInt()
+                canvas.drawPath(path, linePaint)
+            }
+        }
     }
 }

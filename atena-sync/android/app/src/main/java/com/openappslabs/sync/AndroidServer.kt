@@ -34,15 +34,44 @@ class AndroidServer(private val context: Context) : AutoCloseable {
     private var database: Database? = null
     private var orchestrator: SyncOrchestrator? = null
     private var remote: RemoteSyncClient? = null
+    private var connections: ConnectionManager? = null
     private var nsd: NsdDiscovery? = null
     private var loopback: EmbeddedServer<*, *>? = null
     private var lan: EmbeddedServer<*, *>? = null
 
+    private var peers: PeerRegistry? = null
+    private var config: Config? = null
+
+    private var pairing: PairingService? = null
+    private var instances: InstanceRegistry? = null
+
     val token: String get() = database?.authToken().orEmpty()
     val deviceId: String get() = database?.deviceId().orEmpty()
+    fun connections(): ConnectionManager? = connections
+    fun database(): Database? = database
+    fun orchestrator(): SyncOrchestrator? = orchestrator
+    fun pairing(): PairingService? = pairing
+    fun instances(): InstanceRegistry? = instances
+
+    fun statusSnapshot(): StatusResponse? {
+        val db = database ?: return null
+        val orch = orchestrator ?: return null
+        val conn = connections ?: return null
+        val peerReg = peers ?: return null
+        val cfg = config ?: return null
+        return buildStatusResponse(
+            database = db,
+            orchestrator = orch,
+            connections = conn,
+            peers = peerReg,
+            config = cfg,
+            networkKind = { NetworkDetector.current() }
+        )
+    }
 
     fun start(): String {
-        Class.forName("org.sqlite.JDBC")
+        Class.forName("org.sqldroid.SQLDroidDriver")
+        NetworkDetector.bind(context)
         val dataDir = Paths.get(context.filesDir.absolutePath, "atena-sync")
         ensureDir(dataDir)
         val config = Config(
@@ -57,22 +86,79 @@ class AndroidServer(private val context: Context) : AutoCloseable {
             disableMdns = false
         )
         val db = Database(config.databaseFile)
-        db.init(null, null)
+        // Prefer the token pasted in MainActivity so the phone matches the PC.
+        db.init(PairingPrefs.token(context), null)
         database = db
+        this.config = config
 
+        val policy = TransportPolicy()
+        policy.loadFromDatabase(db)
         val syncService = SyncService(db)
-        val connections = ConnectionManager()
-        val peers = PeerRegistry()
+        val agendaSyncService = AgendaSyncService(db)
+        val agendaTimersSyncService = AgendaTimersSyncService(db)
+        val conn = ConnectionManager(policy)
+        connections = conn
+        val peerReg = PeerRegistry()
+        peers = peerReg
+        val events = EventBus()
+        val instances = InstanceRegistry(db, events)
+        this.instances = instances
+        val messaging = MessagingService(db, instances, events, conn, peerReg)
+        val pairingService = PairingService(
+            database = db,
+            peers = peerReg,
+            events = events,
+            deviceName = config.deviceName,
+            lanPort = config.lanPort,
+            scope = scope,
+            onTokenAdopted = { token -> PairingPrefs.saveToken(context, token) }
+        )
+        pairing = pairingService
+        val remoteInstances = RemoteInstanceClient(db, instances, scope)
+        peerReg.listener = object : PeerListener {
+            override fun onPeerConnected(peer: DiscoveredPeer) {
+                events.emitDevice(
+                    BusEventTypes.DEVICE_CONNECTED,
+                    DeviceDto(
+                        deviceId = peer.deviceId,
+                        deviceName = peer.deviceName,
+                        host = peer.host,
+                        port = peer.port,
+                        lastSeenAt = peer.lastSeenAt,
+                        local = false
+                    )
+                )
+                remoteInstances.refreshAsync(peer)
+            }
+
+            override fun onPeerDisconnected(peer: DiscoveredPeer) {
+                instances.clearRemote(peer.deviceId)
+                events.emitDevice(
+                    BusEventTypes.DEVICE_DISCONNECTED,
+                    DeviceDto(
+                        deviceId = peer.deviceId,
+                        deviceName = peer.deviceName,
+                        host = peer.host,
+                        port = peer.port,
+                        lastSeenAt = peer.lastSeenAt,
+                        local = false
+                    )
+                )
+            }
+        }
         val client = RemoteSyncClient()
         remote = client
         val orch = SyncOrchestrator(
             database = db,
             syncService = syncService,
-            connections = connections,
-            peers = peers,
+            agendaSyncService = agendaSyncService,
+            agendaTimersSyncService = agendaTimersSyncService,
+            connections = conn,
+            peers = peerReg,
             remote = client,
             deviceName = config.deviceName,
-            scope = scope
+            scope = scope,
+            networkKind = { NetworkDetector.current() }
         )
         orch.start()
         orchestrator = orch
@@ -82,16 +168,42 @@ class AndroidServer(private val context: Context) : AutoCloseable {
             deviceId = db.deviceId(),
             deviceName = config.deviceName,
             lanPort = config.lanPort,
-            peers = peers,
-            connections = connections
+            peers = peerReg,
+            connections = conn
         ).also { it.start() }
 
         loopback = embeddedServer(CIO, port = config.loopbackPort, host = "127.0.0.1") {
-            configureSyncApi(db, syncService, orch, connections, peers, config, loopbackOnlySetup = true)
+            configureSyncApi(
+                database = db,
+                syncService = syncService,
+                orchestrator = orch,
+                connections = conn,
+                peers = peerReg,
+                config = config,
+                loopbackOnlySetup = true,
+                instances = instances,
+                messaging = messaging,
+                events = events,
+                pairing = pairingService,
+                networkKind = { NetworkDetector.current() }
+            )
         }.also { it.start(wait = false) }
 
         lan = embeddedServer(CIO, port = config.lanPort, host = "0.0.0.0") {
-            configureSyncApi(db, syncService, orch, connections, peers, config, loopbackOnlySetup = false)
+            configureSyncApi(
+                database = db,
+                syncService = syncService,
+                orchestrator = orch,
+                connections = conn,
+                peers = peerReg,
+                config = config,
+                loopbackOnlySetup = false,
+                instances = instances,
+                messaging = messaging,
+                events = events,
+                pairing = pairingService,
+                networkKind = { NetworkDetector.current() }
+            )
         }.also { it.start(wait = false) }
 
         Log.i(TAG, "Atena Sync listening loopback=${config.loopbackPort} lan=${config.lanPort}")

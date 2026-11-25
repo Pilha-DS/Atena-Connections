@@ -24,8 +24,8 @@ import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
 /**
- * Transport + jotter relay replica. Domain data still lives in each app's Room DB;
- * this file only holds a non-canonical copy used to converge peers and the hub.
+ * Transport flags + relay replicas (jotter, agenda, agenda-timers).
+ * Domain data still lives in each app's DB; this file only holds non-canonical copies.
  */
 class Database(private val file: Path) {
 
@@ -43,6 +43,7 @@ class Database(private val file: Path) {
         open().use { connection ->
             connection.createStatement().use { it.execute("PRAGMA journal_mode=WAL") }
             createSchema(connection)
+            migratePeerCursors(connection)
             token = if (tokenOverride != null) {
                 setMeta(connection, KEY_TOKEN, tokenOverride)
                 log.info("using pairing token from the environment")
@@ -71,9 +72,9 @@ class Database(private val file: Path) {
                     generated
                 }
             }
-            if (meta(connection, KEY_SEQ) == null) {
-                setMeta(connection, KEY_SEQ, "0")
-            }
+            if (meta(connection, KEY_SEQ) == null) setMeta(connection, KEY_SEQ, "0")
+            if (meta(connection, KEY_AGENDA_SEQ) == null) setMeta(connection, KEY_AGENDA_SEQ, "0")
+            if (meta(connection, KEY_AGENDA_TIMERS_SEQ) == null) setMeta(connection, KEY_AGENDA_TIMERS_SEQ, "0")
         }
         log.info("database ready at {}", file.toAbsolutePath())
     }
@@ -81,6 +82,37 @@ class Database(private val file: Path) {
     fun authToken(): String = token
 
     fun deviceId(): String = deviceId
+
+    /** Hot-swap pairing token (e.g. after accepting a nearby peer). */
+    fun setAuthToken(newToken: String) {
+        val cleaned = newToken.trim()
+        require(cleaned.length >= 8) { "token too short" }
+        write { connection -> setMeta(connection, KEY_TOKEN, cleaned) }
+        token = cleaned
+    }
+
+    fun pairedDeviceIds(): Set<String> =
+        read { meta(it, KEY_PAIRED_DEVICES) }
+            ?.split(',')
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?.toSet()
+            .orEmpty()
+
+    fun addPairedDevice(deviceId: String) {
+        val id = deviceId.trim()
+        if (id.isEmpty()) return
+        write { connection ->
+            val current = meta(connection, KEY_PAIRED_DEVICES)
+                ?.split(',')
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.toMutableSet()
+                ?: mutableSetOf()
+            current.add(id)
+            setMeta(connection, KEY_PAIRED_DEVICES, current.sorted().joinToString(","))
+        }
+    }
 
     fun tokenMatches(provided: String?): Boolean {
         val expected = token
@@ -98,47 +130,77 @@ class Database(private val file: Path) {
         if (url.isNullOrBlank() || token.isNullOrBlank()) {
             connection.execute("DELETE FROM meta WHERE key = ?", KEY_HUB_URL)
             connection.execute("DELETE FROM meta WHERE key = ?", KEY_HUB_TOKEN)
-            connection.execute("DELETE FROM meta WHERE key = ?", KEY_HUB_CURSOR)
         } else {
             setMeta(connection, KEY_HUB_URL, normalizeHubUrl(url))
             setMeta(connection, KEY_HUB_TOKEN, token.trim())
         }
     }
 
-    fun hubCursor(): Long = read {
-        meta(it, KEY_HUB_CURSOR)?.toLongOrNull() ?: 0L
-    } ?: 0L
+    fun transportFlags(): String? = read { meta(it, KEY_TRANSPORTS) }
 
-    fun setHubCursor(cursor: Long) = write { connection ->
-        setMeta(connection, KEY_HUB_CURSOR, cursor.toString())
+    fun setTransportFlags(csv: String) = write { connection ->
+        setMeta(connection, KEY_TRANSPORTS, csv)
     }
 
-    fun hubPushCursor(): Long = read {
-        meta(it, KEY_HUB_PUSH_CURSOR)?.toLongOrNull() ?: 0L
+    fun hubPullCursor(stream: String): Long = read {
+        meta(it, hubPullKey(stream))?.toLongOrNull() ?: 0L
     } ?: 0L
 
-    fun setHubPushCursor(cursor: Long) = write { connection ->
-        setMeta(connection, KEY_HUB_PUSH_CURSOR, cursor.toString())
+    fun setHubPullCursor(stream: String, cursor: Long) = write { connection ->
+        setMeta(connection, hubPullKey(stream), cursor.toString())
     }
 
-    fun peerPullCursor(peerDeviceId: String): Long = read {
+    fun hubPushCursor(stream: String): Long = read {
+        meta(it, hubPushKey(stream))?.toLongOrNull() ?: 0L
+    } ?: 0L
+
+    fun setHubPushCursor(stream: String, cursor: Long) = write { connection ->
+        setMeta(connection, hubPushKey(stream), cursor.toString())
+    }
+
+    /** Legacy jotter helpers used by older call sites. */
+    fun hubCursor(): Long = hubPullCursor(SyncStreams.JOTTER)
+
+    fun setHubCursor(cursor: Long) = setHubPullCursor(SyncStreams.JOTTER, cursor)
+
+    fun hubPushCursor(): Long = hubPushCursor(SyncStreams.JOTTER)
+
+    fun setHubPushCursor(cursor: Long) = setHubPushCursor(SyncStreams.JOTTER, cursor)
+
+    fun peerPullCursor(peerDeviceId: String, stream: String = SyncStreams.JOTTER): Long = read {
         it.query(
-            "SELECT pull_cursor FROM peer_cursors WHERE peer_id = ?", peerDeviceId
+            "SELECT pull_cursor FROM stream_cursors WHERE peer_id = ? AND stream = ?",
+            peerDeviceId, stream
         ) { rs -> rs.getLong(1) } ?: 0L
     } ?: 0L
 
-    fun peerPushCursor(peerDeviceId: String): Long = read {
+    fun peerPushCursor(peerDeviceId: String, stream: String = SyncStreams.JOTTER): Long = read {
         it.query(
-            "SELECT push_cursor FROM peer_cursors WHERE peer_id = ?", peerDeviceId
+            "SELECT push_cursor FROM stream_cursors WHERE peer_id = ? AND stream = ?",
+            peerDeviceId, stream
         ) { rs -> rs.getLong(1) } ?: 0L
     } ?: 0L
 
-    fun setPeerCursors(peerDeviceId: String, pullCursor: Long, pushCursor: Long) = write { connection ->
+    fun setPeerCursors(
+        peerDeviceId: String,
+        pullCursor: Long,
+        pushCursor: Long,
+        stream: String = SyncStreams.JOTTER
+    ) = write { connection ->
         connection.execute(
-            "INSERT INTO peer_cursors(peer_id, pull_cursor, push_cursor, updated_at) VALUES(?,?,?,?) " +
-                "ON CONFLICT(peer_id) DO UPDATE SET pull_cursor = excluded.pull_cursor, " +
-                "push_cursor = excluded.push_cursor, updated_at = excluded.updated_at",
-            peerDeviceId, pullCursor, pushCursor, System.currentTimeMillis()
+            "INSERT INTO stream_cursors(peer_id, stream, pull_cursor, push_cursor, updated_at) " +
+                "VALUES(?,?,?,?,?) ON CONFLICT(peer_id, stream) DO UPDATE SET " +
+                "pull_cursor = excluded.pull_cursor, push_cursor = excluded.push_cursor, " +
+                "updated_at = excluded.updated_at",
+            peerDeviceId, stream, pullCursor, pushCursor, System.currentTimeMillis()
+        )
+    }
+
+    fun replicaCounts(): ReplicaCounts = read { connection ->
+        ReplicaCounts(
+            notes = connection.query("SELECT COUNT(*) FROM notes") { it.getInt(1) } ?: 0,
+            events = connection.query("SELECT COUNT(*) FROM agenda_events") { it.getInt(1) } ?: 0,
+            timers = connection.query("SELECT COUNT(*) FROM agenda_timers") { it.getInt(1) } ?: 0
         )
     }
 
@@ -218,10 +280,129 @@ class Database(private val file: Path) {
                 push_cursor INTEGER NOT NULL DEFAULT 0,
                 updated_at INTEGER NOT NULL
             )
-            """.trimIndent()
+            """.trimIndent(),
+            """
+            CREATE TABLE IF NOT EXISTS stream_cursors (
+                peer_id TEXT NOT NULL,
+                stream TEXT NOT NULL,
+                pull_cursor INTEGER NOT NULL,
+                push_cursor INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (peer_id, stream)
+            )
+            """.trimIndent(),
+            """
+            CREATE TABLE IF NOT EXISTS agenda_events (
+                uuid TEXT PRIMARY KEY,
+                title TEXT NOT NULL DEFAULT '',
+                description TEXT NOT NULL DEFAULT '',
+                location TEXT NOT NULL DEFAULT '',
+                start_time INTEGER NOT NULL,
+                end_time INTEGER NOT NULL,
+                is_all_day INTEGER NOT NULL DEFAULT 0,
+                color TEXT NOT NULL DEFAULT '',
+                created_time INTEGER NOT NULL,
+                updated_time INTEGER NOT NULL,
+                sync_seq INTEGER NOT NULL
+            )
+            """.trimIndent(),
+            "CREATE INDEX IF NOT EXISTS index_agenda_events_sync_seq ON agenda_events (sync_seq)",
+            """
+            CREATE TABLE IF NOT EXISTS agenda_tombstones (
+                uuid TEXT PRIMARY KEY,
+                deleted_at INTEGER NOT NULL,
+                sync_seq INTEGER NOT NULL
+            )
+            """.trimIndent(),
+            "CREATE INDEX IF NOT EXISTS index_agenda_tombstones_sync_seq ON agenda_tombstones (sync_seq)",
+            """
+            CREATE TABLE IF NOT EXISTS agenda_timers (
+                uuid TEXT PRIMARY KEY,
+                title TEXT NOT NULL DEFAULT '',
+                end_time INTEGER NOT NULL,
+                created_time INTEGER NOT NULL,
+                updated_time INTEGER NOT NULL,
+                sync_seq INTEGER NOT NULL
+            )
+            """.trimIndent(),
+            "CREATE INDEX IF NOT EXISTS index_agenda_timers_sync_seq ON agenda_timers (sync_seq)",
+            """
+            CREATE TABLE IF NOT EXISTS agenda_timer_tombstones (
+                uuid TEXT PRIMARY KEY,
+                deleted_at INTEGER NOT NULL,
+                sync_seq INTEGER NOT NULL
+            )
+            """.trimIndent(),
+            "CREATE INDEX IF NOT EXISTS index_agenda_timer_tombstones_sync_seq ON agenda_timer_tombstones (sync_seq)",
+            """
+            CREATE TABLE IF NOT EXISTS instances (
+                instance_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            )
+            """.trimIndent(),
+            """
+            CREATE TABLE IF NOT EXISTS instance_markers (
+                instance_id TEXT NOT NULL,
+                marker TEXT NOT NULL,
+                PRIMARY KEY (instance_id, marker)
+            )
+            """.trimIndent(),
+            "CREATE INDEX IF NOT EXISTS index_instance_markers_marker ON instance_markers (marker)",
+            """
+            CREATE TABLE IF NOT EXISTS message_grants (
+                id TEXT PRIMARY KEY,
+                local_instance_id TEXT NOT NULL,
+                remote_device_id TEXT NOT NULL,
+                remote_instance_id TEXT NOT NULL DEFAULT '',
+                marker TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL
+            )
+            """.trimIndent(),
+            """
+            CREATE TABLE IF NOT EXISTS message_inbox (
+                id TEXT PRIMARY KEY,
+                from_instance_id TEXT NOT NULL,
+                from_device_id TEXT NOT NULL,
+                to_instance_id TEXT NOT NULL,
+                to_device_id TEXT NOT NULL,
+                marker TEXT NOT NULL DEFAULT '',
+                content_type TEXT NOT NULL,
+                payload_b64 TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                delivered INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent(),
+            "CREATE INDEX IF NOT EXISTS index_message_inbox_to ON message_inbox (to_instance_id, created_at)"
         )
         connection.createStatement().use { statement ->
             statements.forEach { statement.execute(it) }
+        }
+    }
+
+    private fun migratePeerCursors(connection: Connection) {
+        val legacy = connection.queryList(
+            "SELECT peer_id, pull_cursor, push_cursor, updated_at FROM peer_cursors"
+        ) {
+            arrayOf(it.getString(1), it.getLong(2), it.getLong(3), it.getLong(4))
+        }
+        for (row in legacy) {
+            connection.execute(
+                "INSERT INTO stream_cursors(peer_id, stream, pull_cursor, push_cursor, updated_at) " +
+                    "VALUES(?,?,?,?,?) ON CONFLICT(peer_id, stream) DO NOTHING",
+                row[0], SyncStreams.JOTTER, row[1], row[2], row[3]
+            )
+        }
+        // Migrate legacy hub cursors (jotter-only keys) if stream keys missing.
+        val oldPull = meta(connection, KEY_HUB_CURSOR)
+        val oldPush = meta(connection, KEY_HUB_PUSH_CURSOR)
+        if (oldPull != null && meta(connection, hubPullKey(SyncStreams.JOTTER)) == null) {
+            setMeta(connection, hubPullKey(SyncStreams.JOTTER), oldPull)
+        }
+        if (oldPush != null && meta(connection, hubPushKey(SyncStreams.JOTTER)) == null) {
+            setMeta(connection, hubPushKey(SyncStreams.JOTTER), oldPush)
         }
     }
 
@@ -238,11 +419,18 @@ class Database(private val file: Path) {
 
     companion object {
         const val KEY_TOKEN = "auth_token"
+        const val KEY_PAIRED_DEVICES = "paired_devices"
         const val KEY_SEQ = "sync_seq"
+        const val KEY_AGENDA_SEQ = "agenda_sync_seq"
+        const val KEY_AGENDA_TIMERS_SEQ = "agenda_timers_sync_seq"
         const val KEY_DEVICE_ID = "device_id"
         const val KEY_HUB_URL = "hub_url"
         const val KEY_HUB_TOKEN = "hub_token"
         const val KEY_HUB_CURSOR = "hub_cursor"
         const val KEY_HUB_PUSH_CURSOR = "hub_push_cursor"
+        const val KEY_TRANSPORTS = "transports"
+
+        fun hubPullKey(stream: String) = "hub_pull:$stream"
+        fun hubPushKey(stream: String) = "hub_push:$stream"
     }
 }

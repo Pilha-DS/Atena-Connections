@@ -20,6 +20,7 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.util.Log
+import java.util.ArrayDeque
 
 /** Android Network Service Discovery for `_atena-sync._tcp`. */
 class NsdDiscovery(
@@ -33,6 +34,9 @@ class NsdDiscovery(
 
     private val nsd = context.getSystemService(Context.NSD_SERVICE) as NsdManager
     private var registered = false
+    private var discovering = false
+    private val resolveQueue = ArrayDeque<NsdServiceInfo>()
+    private var resolveInFlight = false
 
     private val registrationListener = object : NsdManager.RegistrationListener {
         override fun onServiceRegistered(serviceInfo: NsdServiceInfo) {
@@ -55,13 +59,14 @@ class NsdDiscovery(
         override fun onDiscoveryStarted(regType: String) = Unit
         override fun onDiscoveryStopped(serviceType: String) = Unit
         override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+            discovering = false
             Log.w(TAG, "NSD discover start failed: $errorCode")
         }
         override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
 
         override fun onServiceFound(serviceInfo: NsdServiceInfo) {
             if (serviceInfo.serviceType.contains("atena-sync")) {
-                nsd.resolveService(serviceInfo, resolveListener)
+                enqueueResolve(serviceInfo)
             }
         }
 
@@ -73,43 +78,74 @@ class NsdDiscovery(
         }
     }
 
-    private val resolveListener = object : NsdManager.ResolveListener {
-        override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
-            Log.w(TAG, "NSD resolve failed: $errorCode")
-        }
+    @Synchronized
+    private fun enqueueResolve(serviceInfo: NsdServiceInfo) {
+        resolveQueue.addLast(serviceInfo)
+        pumpResolve()
+    }
 
-        override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
-            val attrs = serviceInfo.attributes
-            val peerId = attrs["deviceId"]?.toString(Charsets.UTF_8) ?: return
-            if (peerId == deviceId) return
-            val host = serviceInfo.host?.hostAddress ?: return
-            val name = attrs["deviceName"]?.toString(Charsets.UTF_8) ?: peerId
-            val port = if (serviceInfo.port > 0) serviceInfo.port else lanPort
-            peers.upsert(
-                DiscoveredPeer(
-                    deviceId = peerId,
-                    deviceName = name,
-                    host = host,
-                    port = port
-                )
-            )
-            connections.upsert(
-                LinkCandidate(
-                    id = ConnectionManager.lanId(peerId),
-                    kind = LinkKind.LAN,
-                    available = true,
-                    label = name,
-                    peerHost = host,
-                    peerPort = port,
-                    peerDeviceId = peerId,
-                    batteryImpact = 5
-                )
-            )
-            Log.i(TAG, "peer found: $name at $host:$port")
+    @Synchronized
+    private fun pumpResolve() {
+        if (resolveInFlight) return
+        val next = resolveQueue.pollFirst() ?: return
+        resolveInFlight = true
+        val listener = object : NsdManager.ResolveListener {
+            override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {
+                Log.w(TAG, "NSD resolve failed: $errorCode")
+                onResolveFinished()
+            }
+
+            override fun onServiceResolved(info: NsdServiceInfo) {
+                applyResolved(info)
+                onResolveFinished()
+            }
+        }
+        try {
+            nsd.resolveService(next, listener)
+        } catch (error: IllegalArgumentException) {
+            Log.w(TAG, "NSD resolve skipped: ${error.message}")
+            onResolveFinished()
         }
     }
 
+    @Synchronized
+    private fun onResolveFinished() {
+        resolveInFlight = false
+        pumpResolve()
+    }
+
+    private fun applyResolved(serviceInfo: NsdServiceInfo) {
+        val attrs = serviceInfo.attributes
+        val peerId = attrs["deviceId"]?.toString(Charsets.UTF_8) ?: return
+        if (peerId == deviceId) return
+        val host = serviceInfo.host?.hostAddress ?: return
+        val name = attrs["deviceName"]?.toString(Charsets.UTF_8) ?: peerId
+        val port = if (serviceInfo.port > 0) serviceInfo.port else lanPort
+        peers.upsert(
+            DiscoveredPeer(
+                deviceId = peerId,
+                deviceName = name,
+                host = host,
+                port = port
+            )
+        )
+        connections.upsert(
+            LinkCandidate(
+                id = ConnectionManager.lanId(peerId),
+                kind = LinkKind.LAN,
+                available = true,
+                label = name,
+                peerHost = host,
+                peerPort = port,
+                peerDeviceId = peerId,
+                batteryImpact = 5
+            )
+        )
+        Log.i(TAG, "peer found: $name at $host:$port")
+    }
+
     fun start() {
+        if (registered || discovering) return
         val info = NsdServiceInfo().apply {
             serviceName = "atena-sync-$deviceId"
             serviceType = SERVICE_TYPE
@@ -117,14 +153,22 @@ class NsdDiscovery(
             setAttribute("deviceId", deviceId)
             setAttribute("deviceName", deviceName.take(40))
             setAttribute("version", BuildInfo.VERSION)
-            setAttribute("caps", "jotter")
+            setAttribute("caps", "jotter,agenda,agenda-timers")
         }
         nsd.registerService(info, NsdManager.PROTOCOL_DNS_SD, registrationListener)
         nsd.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, discoveryListener)
+        discovering = true
     }
 
     override fun close() {
-        runCatching { nsd.stopServiceDiscovery(discoveryListener) }
+        synchronized(this) {
+            resolveQueue.clear()
+            resolveInFlight = false
+        }
+        if (discovering) {
+            runCatching { nsd.stopServiceDiscovery(discoveryListener) }
+            discovering = false
+        }
         if (registered) {
             runCatching { nsd.unregisterService(registrationListener) }
         }

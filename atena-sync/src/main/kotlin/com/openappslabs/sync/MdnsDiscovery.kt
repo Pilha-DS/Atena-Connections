@@ -43,7 +43,7 @@ class MdnsDiscovery(
     fun start() {
         if (!running.compareAndSet(false, true)) return
         try {
-            val address = InetAddress.getLocalHost()
+            val address = lanIpv4() ?: InetAddress.getLocalHost()
             val dns = JmDNS.create(address, deviceName)
             jmdns = dns
             val info = ServiceInfo.create(
@@ -56,7 +56,7 @@ class MdnsDiscovery(
                     "deviceId" to deviceId,
                     "deviceName" to deviceName,
                     "version" to BuildInfo.VERSION,
-                    "caps" to "jotter"
+                    "caps" to "jotter,agenda,agenda-timers"
                 )
             )
             dns.registerService(info)
@@ -67,6 +67,19 @@ class MdnsDiscovery(
             log.warn("mDNS unavailable: {}", error.message)
         }
     }
+
+    /** Prefer real Wi‑Fi/Ethernet IPv4; skip docker/libvirt bridges and loopback. */
+    private fun lanIpv4(): InetAddress? =
+        runCatching {
+            java.net.NetworkInterface.getNetworkInterfaces()?.toList()
+                ?.asSequence()
+                ?.filter { ni ->
+                    ni.isUp && !ni.isLoopback && !VIRTUAL_IFACE.matches(ni.name)
+                }
+                ?.flatMap { it.inetAddresses.toList().asSequence() }
+                ?.filterIsInstance<java.net.Inet4Address>()
+                ?.firstOrNull { !it.isLoopbackAddress && !it.isLinkLocalAddress }
+        }.getOrNull()
 
     private val listener = object : ServiceListener {
         override fun serviceAdded(event: ServiceEvent) {
@@ -125,5 +138,7 @@ class MdnsDiscovery(
 
     companion object {
         const val SERVICE_TYPE = "_atena-sync._tcp.local."
+        private val VIRTUAL_IFACE =
+            Regex("""^(docker\d*|br-.+|veth.+|virbr\d*|tun\d*|tap\d*|wg\d*|zt.+)$""", RegexOption.IGNORE_CASE)
     }
 }

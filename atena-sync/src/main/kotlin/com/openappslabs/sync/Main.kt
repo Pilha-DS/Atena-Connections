@@ -37,14 +37,68 @@ fun main() {
         database.setHub(config.hubUrl, config.hubToken)
     }
 
+    val policy = TransportPolicy()
+    policy.loadFromDatabase(database)
+    if (!config.transportsCsv.isNullOrBlank()) {
+        policy.loadFromCsv(config.transportsCsv)
+        policy.persist(database)
+    }
+
     val syncService = SyncService(database)
-    val connections = ConnectionManager()
+    val agendaSyncService = AgendaSyncService(database)
+    val agendaTimersSyncService = AgendaTimersSyncService(database)
+    val connections = ConnectionManager(policy)
     val peers = PeerRegistry()
+    val events = EventBus()
+    val instances = InstanceRegistry(database, events)
+    val messaging = MessagingService(database, instances, events, connections, peers)
     val remote = RemoteSyncClient()
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val pairing = PairingService(
+        database = database,
+        peers = peers,
+        events = events,
+        deviceName = config.deviceName,
+        lanPort = config.lanPort,
+        scope = scope
+    )
+    val remoteInstances = RemoteInstanceClient(database, instances, scope)
+    peers.listener = object : PeerListener {
+        override fun onPeerConnected(peer: DiscoveredPeer) {
+            events.emitDevice(
+                BusEventTypes.DEVICE_CONNECTED,
+                DeviceDto(
+                    deviceId = peer.deviceId,
+                    deviceName = peer.deviceName,
+                    host = peer.host,
+                    port = peer.port,
+                    lastSeenAt = peer.lastSeenAt,
+                    local = false
+                )
+            )
+            remoteInstances.refreshAsync(peer)
+        }
+
+        override fun onPeerDisconnected(peer: DiscoveredPeer) {
+            instances.clearRemote(peer.deviceId)
+            events.emitDevice(
+                BusEventTypes.DEVICE_DISCONNECTED,
+                DeviceDto(
+                    deviceId = peer.deviceId,
+                    deviceName = peer.deviceName,
+                    host = peer.host,
+                    port = peer.port,
+                    lastSeenAt = peer.lastSeenAt,
+                    local = false
+                )
+            )
+        }
+    }
     val orchestrator = SyncOrchestrator(
         database = database,
         syncService = syncService,
+        agendaSyncService = agendaSyncService,
+        agendaTimersSyncService = agendaTimersSyncService,
         connections = connections,
         peers = peers,
         remote = remote,
@@ -73,7 +127,11 @@ fun main() {
             connections = connections,
             peers = peers,
             config = config,
-            loopbackOnlySetup = true
+            loopbackOnlySetup = true,
+            instances = instances,
+            messaging = messaging,
+            events = events,
+            pairing = pairing
         )
     }
 
@@ -85,7 +143,11 @@ fun main() {
             connections = connections,
             peers = peers,
             config = config,
-            loopbackOnlySetup = false
+            loopbackOnlySetup = false,
+            instances = instances,
+            messaging = messaging,
+            events = events,
+            pairing = pairing
         )
     }
 
@@ -112,10 +174,12 @@ fun main() {
         | data:     ${config.databaseFile}
         | device:   ${config.deviceName} (${database.deviceId()})
         | hub:      ${database.hubUrl() ?: "(none)"}
+        | transports: ${policy.snapshot().filterValues { it }.keys.joinToString(",")}
         |
         | pairing token (share with peers; treat like a password):
         |   ${database.authToken()}
         |
+        | status:   http://127.0.0.1:${config.loopbackPort}/
         | apps: point Sync URL at http://127.0.0.1:${config.loopbackPort}
         |       or GET /v1/setup on loopback for token + URL
         |================================================================

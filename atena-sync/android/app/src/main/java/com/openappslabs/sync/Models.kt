@@ -137,3 +137,178 @@ data class HubConfigResponse(
     val url: String = "",
     val configured: Boolean = false
 )
+
+@Serializable
+data class TransportDto(
+    val id: String,
+    val enabled: Boolean = false,
+    val available: Boolean = false,
+    val reason: String = "",
+    val implemented: Boolean = true
+)
+
+@Serializable
+data class TransportsResponse(
+    val transports: List<TransportDto> = emptyList(),
+    val network: String = "unknown"
+)
+
+@Serializable
+data class TransportsUpdateRequest(
+    val lan: Boolean? = null,
+    val hub_wifi: Boolean? = null,
+    val hub_cellular: Boolean? = null,
+    val wifi_direct: Boolean? = null,
+    val bluetooth: Boolean? = null
+)
+
+@Serializable
+data class AgendaEventDto(
+    val uuid: String = "",
+    val title: String = "",
+    val description: String = "",
+    val location: String = "",
+    val startTime: Long = 0L,
+    val endTime: Long = 0L,
+    val allDay: Boolean = false,
+    val color: String = "",
+    val createdTime: Long = 0L,
+    val updatedTime: Long = 0L
+)
+
+@Serializable
+data class AgendaDeletionDto(
+    val uuid: String = "",
+    val deletedAt: Long = 0L
+)
+
+@Serializable
+data class AgendaSyncRequest(
+    val cursor: Long = 0L,
+    val deviceId: String = "",
+    val deviceName: String = "",
+    val events: List<AgendaEventDto> = emptyList(),
+    val deletions: List<AgendaDeletionDto> = emptyList()
+)
+
+@Serializable
+data class AgendaSyncResponse(
+    val cursor: Long = 0L,
+    val serverTime: Long = 0L,
+    val events: List<AgendaEventDto> = emptyList(),
+    val deletions: List<AgendaDeletionDto> = emptyList()
+)
+
+@Serializable
+data class AgendaTimerDto(
+    val uuid: String = "",
+    val title: String = "",
+    val endTime: Long = 0L,
+    val createdTime: Long = 0L,
+    val updatedTime: Long = 0L
+)
+
+@Serializable
+data class AgendaTimerDeletionDto(
+    val uuid: String = "",
+    val deletedAt: Long = 0L
+)
+
+@Serializable
+data class AgendaTimerSyncRequest(
+    val cursor: Long = 0L,
+    val deviceId: String = "",
+    val deviceName: String = "",
+    val timers: List<AgendaTimerDto> = emptyList(),
+    val deletions: List<AgendaTimerDeletionDto> = emptyList()
+)
+
+@Serializable
+data class AgendaTimerSyncResponse(
+    val cursor: Long = 0L,
+    val serverTime: Long = 0L,
+    val timers: List<AgendaTimerDto> = emptyList(),
+    val deletions: List<AgendaTimerDeletionDto> = emptyList()
+)
+
+object SyncStreams {
+    const val JOTTER = "jotter"
+    const val AGENDA = "agenda"
+    const val AGENDA_TIMERS = "agenda-timers"
+}
+
+@Serializable
+data class ReplicaCounts(
+    val notes: Int = 0,
+    val events: Int = 0,
+    val timers: Int = 0
+)
+
+@Serializable
+data class AppClientDto(
+    val stream: String = "",
+    val deviceId: String = "",
+    val deviceName: String = "",
+    val lastSyncAt: Long = 0L,
+    val lastPushed: Int = 0,
+    val lastPulled: Int = 0
+)
+
+@Serializable
+data class StreamStatusDto(
+    val id: String = "",
+    val lastSyncAt: Long = 0L,
+    val lastOk: Boolean = false,
+    val lastVia: String = "",
+    val lastTarget: String = "",
+    val lastErrorAt: Long = 0L
+)
+
+@Serializable
+data class StatusResponse(
+    val status: String = "ok",
+    val name: String = BuildInfo.NAME,
+    val version: String = BuildInfo.VERSION,
+    val deviceId: String = "",
+    val deviceName: String = "",
+    val loopbackPort: Int = DEFAULT_LOOPBACK_PORT,
+    val lanPort: Int = DEFAULT_LAN_PORT,
+    val hubConfigured: Boolean = false,
+    val hubUrl: String = "",
+    val preferredLink: String? = null,
+    val links: List<LinkDto> = emptyList(),
+    val peers: List<PeerDto> = emptyList(),
+    val apps: List<AppClientDto> = emptyList(),
+    val streams: List<StreamStatusDto> = emptyList(),
+    val replicas: ReplicaCounts = ReplicaCounts(),
+    val transports: List<TransportDto> = emptyList(),
+    val network: String = "unknown",
+    val serverTime: Long = 0L
+)
+
+@Serializable
+data class SyncHistorySampleDto(
+    val t: Long = 0L,
+    val stream: String = "",
+    val ok: Boolean = false,
+    val via: String = "",
+    val target: String = "",
+    val pushed: Int = 0,
+    val pulled: Int = 0
+)
+
+@Serializable
+data class SyncHistoryResponse(
+    val samples: List<SyncHistorySampleDto> = emptyList()
+)
+
+@Serializable
+data class TokenUpdateRequest(
+    val token: String = ""
+)
+
+@Serializable
+data class TokenUpdateResponse(
+    val ok: Boolean = true,
+    val message: String = ""
+)

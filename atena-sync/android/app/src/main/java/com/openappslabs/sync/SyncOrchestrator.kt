@@ -28,17 +28,22 @@ import org.slf4j.LoggerFactory
 
 /**
  * Applies local app sync to the relay replica, then converges with the best
- * remote link (LAN peer first, hub last).
+ * remote link (LAN → hub Wi‑Fi → hub cellular), respecting transport toggles.
  */
 class SyncOrchestrator(
     private val database: Database,
     private val syncService: SyncService,
+    private val agendaSyncService: AgendaSyncService,
+    private val agendaTimersSyncService: AgendaTimersSyncService,
     private val connections: ConnectionManager,
     private val peers: PeerRegistry,
     private val remote: RemoteSyncClient,
     private val deviceName: String,
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    private val activity: SyncActivity = SyncActivity(),
+    private val networkKind: () -> NetworkKind = { NetworkDetector.current() }
 ) {
+    fun activity(): SyncActivity = activity
     private val log = LoggerFactory.getLogger(SyncOrchestrator::class.java)
     private val mutex = Mutex()
     private var loopJob: Job? = null
@@ -49,7 +54,9 @@ class SyncOrchestrator(
             while (isActive) {
                 runCatching { converge() }
                     .onFailure { log.debug("periodic converge failed: {}", it.message) }
-                peers.prune()
+                peers.prune().forEach { peerId ->
+                    connections.remove(ConnectionManager.lanId(peerId))
+                }
                 delay(LAN_PERIOD_MS)
             }
         }
@@ -61,92 +68,182 @@ class SyncOrchestrator(
     }
 
     fun refreshHubLink() {
+        connections.remove(ConnectionManager.HUB_WIFI_ID)
+        connections.remove(ConnectionManager.HUB_CELLULAR_ID)
         val url = database.hubUrl()
         val token = database.hubToken()
-        if (url.isNullOrBlank() || token.isNullOrBlank()) {
-            connections.remove(ConnectionManager.HUB_ID)
-            return
-        }
+        if (url.isNullOrBlank() || token.isNullOrBlank()) return
+
+        val network = networkKind()
         connections.upsert(
             LinkCandidate(
-                id = ConnectionManager.HUB_ID,
-                kind = LinkKind.HUB,
-                available = true,
+                id = ConnectionManager.HUB_WIFI_ID,
+                kind = LinkKind.HUB_WIFI,
+                available = network != NetworkKind.CELLULAR,
                 label = url,
                 batteryImpact = 15
             )
         )
+        connections.upsert(
+            LinkCandidate(
+                id = ConnectionManager.HUB_CELLULAR_ID,
+                kind = LinkKind.HUB_CELLULAR,
+                available = network == NetworkKind.CELLULAR,
+                label = url,
+                batteryImpact = 40
+            )
+        )
     }
 
-    /**
-     * Local app (or LAN peer hitting our replica) push+pull. After applying the
-     * push we converge with remotes so the pull response includes peer/hub news.
-     */
     suspend fun handleLocalSync(request: SyncRequest, fromPeer: Boolean = false): SyncResponse =
         mutex.withLock {
             if (fromPeer) {
-                return@withLock syncService.sync(request)
+                val response = syncService.sync(request)
+                activity.recordApp(
+                    SyncStreams.JOTTER,
+                    request.deviceId,
+                    request.deviceName.ifBlank { "peer" },
+                    request.notes.size + request.deletions.size,
+                    response.notes.size + response.deletions.size
+                )
+                return@withLock response
             }
             syncService.sync(request)
             runCatching { convergeLocked() }
                 .onFailure { log.warn("converge after local sync: {}", it.message) }
-            // Rebuild pull so the app sees anything the converge just imported.
-            syncService.sync(
+            val response = syncService.sync(
                 SyncRequest(
                     cursor = request.cursor,
                     deviceId = request.deviceId,
                     deviceName = request.deviceName
                 )
             )
+            activity.recordApp(
+                SyncStreams.JOTTER,
+                request.deviceId,
+                request.deviceName,
+                request.notes.size + request.deletions.size,
+                response.notes.size + response.deletions.size
+            )
+            response
         }
+
+    suspend fun handleAgendaSync(request: AgendaSyncRequest, fromPeer: Boolean = false): AgendaSyncResponse =
+        mutex.withLock {
+            if (fromPeer) {
+                val response = agendaSyncService.sync(request)
+                activity.recordApp(
+                    SyncStreams.AGENDA,
+                    request.deviceId,
+                    request.deviceName.ifBlank { "peer" },
+                    request.events.size + request.deletions.size,
+                    response.events.size + response.deletions.size
+                )
+                return@withLock response
+            }
+            agendaSyncService.sync(request)
+            runCatching { convergeLocked() }
+                .onFailure { log.warn("converge after agenda sync: {}", it.message) }
+            val response = agendaSyncService.sync(
+                AgendaSyncRequest(
+                    cursor = request.cursor,
+                    deviceId = request.deviceId,
+                    deviceName = request.deviceName
+                )
+            )
+            activity.recordApp(
+                SyncStreams.AGENDA,
+                request.deviceId,
+                request.deviceName,
+                request.events.size + request.deletions.size,
+                response.events.size + response.deletions.size
+            )
+            response
+        }
+
+    suspend fun handleAgendaTimersSync(
+        request: AgendaTimerSyncRequest,
+        fromPeer: Boolean = false
+    ): AgendaTimerSyncResponse = mutex.withLock {
+        if (fromPeer) {
+            val response = agendaTimersSyncService.sync(request)
+            activity.recordApp(
+                SyncStreams.AGENDA_TIMERS,
+                request.deviceId,
+                request.deviceName.ifBlank { "peer" },
+                request.timers.size + request.deletions.size,
+                response.timers.size + response.deletions.size
+            )
+            return@withLock response
+        }
+        agendaTimersSyncService.sync(request)
+        runCatching { convergeLocked() }
+            .onFailure { log.warn("converge after agenda-timers sync: {}", it.message) }
+        val response = agendaTimersSyncService.sync(
+            AgendaTimerSyncRequest(
+                cursor = request.cursor,
+                deviceId = request.deviceId,
+                deviceName = request.deviceName
+            )
+        )
+        activity.recordApp(
+            SyncStreams.AGENDA_TIMERS,
+            request.deviceId,
+            request.deviceName,
+            request.timers.size + request.deletions.size,
+            response.timers.size + response.deletions.size
+        )
+        response
+    }
 
     suspend fun converge() = mutex.withLock { convergeLocked() }
 
     private suspend fun convergeLocked() {
-        val link = connections.bestFor(SyncOperation.JOTTER_TEXT) ?: return
-        when (link.kind) {
-            LinkKind.LAN -> syncWithLan(link)
-            LinkKind.HUB -> syncWithHub()
-            LinkKind.WIFI_DIRECT, LinkKind.BLUETOOTH, LinkKind.CELLULAR -> Unit
+        refreshHubLink()
+        var attempts = 0
+        for (link in connections.ranked(SyncOperation.JOTTER_TEXT)) {
+            if (attempts++ >= MAX_ATTEMPTS_PER_TICK) break
+            val ok = when (link.kind) {
+                LinkKind.LAN -> syncAllStreamsWithLan(link)
+                LinkKind.HUB_WIFI, LinkKind.HUB_CELLULAR -> syncAllStreamsWithHub(link)
+                LinkKind.WIFI_DIRECT, LinkKind.BLUETOOTH -> false
+            }
+            if (ok) return
         }
     }
 
-    private suspend fun syncWithLan(link: LinkCandidate) {
-        val peerId = link.peerDeviceId ?: return
-        val peer = peers.get(peerId) ?: return
-        val pullCursor = database.peerPullCursor(peerId)
-        val pushCursor = database.peerPushCursor(peerId)
-        val pushUpTo = syncService.currentSeq()
-        val changes = syncService.changesSince(pushCursor)
-        val outgoing = SyncRequest(
-            cursor = pullCursor,
-            deviceId = database.deviceId(),
-            deviceName = deviceName,
-            notes = changes.notes,
-            deletions = changes.deletions,
-            categories = changes.categories
-        )
-        try {
-            val (response, latencyMs) = remote.sync(
-                baseUrl = peer.baseUrl(),
-                token = database.authToken(),
-                request = outgoing
-            )
-            database.setPeerCursors(peerId, pullCursor = response.cursor, pushCursor = pushUpTo)
-            applyRemotePull(response)
-            peers.touchLatency(peerId, latencyMs)
-            connections.recordSuccess(link.id, latencyMs)
+    private suspend fun syncAllStreamsWithLan(link: LinkCandidate): Boolean {
+        val peerId = link.peerDeviceId
+        if (peerId == null) {
+            connections.recordFailure(link.id)
+            return false
+        }
+        val peer = peers.get(peerId)
+        if (peer == null) {
+            connections.recordFailure(link.id)
+            return false
+        }
+        return try {
+            syncJotterLan(link, peer)
+            syncAgendaLan(link, peer)
+            runCatching { syncAgendaTimersLan(link, peer) }
+                .onFailure { log.debug("LAN agenda-timers skipped: {}", it.message) }
+            activity.recordRemote(SyncStreams.JOTTER, "lan", peer.deviceName, ok = true)
+            activity.recordRemote(SyncStreams.AGENDA, "lan", peer.deviceName, ok = true)
+            activity.recordRemote(SyncStreams.AGENDA_TIMERS, "lan", peer.deviceName, ok = true)
+            true
         } catch (error: Exception) {
             connections.recordFailure(link.id)
+            activity.recordRemote(SyncStreams.JOTTER, "lan", peer.deviceName, ok = false)
             log.warn("LAN sync with {} failed: {}", peer.deviceName, error.message)
+            false
         }
     }
 
-    private suspend fun syncWithHub() {
-        val url = database.hubUrl() ?: return
-        val token = database.hubToken() ?: return
-        val pullCursor = database.hubCursor()
-        val pushCursor = database.hubPushCursor()
+    private suspend fun syncJotterLan(link: LinkCandidate, peer: DiscoveredPeer) {
+        val peerId = peer.deviceId
+        val pullCursor = database.peerPullCursor(peerId, SyncStreams.JOTTER)
+        val pushCursor = database.peerPushCursor(peerId, SyncStreams.JOTTER)
         val pushUpTo = syncService.currentSeq()
         val changes = syncService.changesSince(pushCursor)
         val outgoing = SyncRequest(
@@ -157,19 +254,160 @@ class SyncOrchestrator(
             deletions = changes.deletions,
             categories = changes.categories
         )
-        try {
-            val (response, latencyMs) = remote.sync(url, token, outgoing)
-            database.setHubCursor(response.cursor)
-            database.setHubPushCursor(pushUpTo)
-            applyRemotePull(response)
-            connections.recordSuccess(ConnectionManager.HUB_ID, latencyMs)
+        val (response, latencyMs) = remote.sync(
+            baseUrl = peer.baseUrl(),
+            token = database.authToken(),
+            request = outgoing,
+            timeoutMs = RemoteSyncClient.TIMEOUT_LAN_MS
+        )
+        database.setPeerCursors(peerId, pullCursor = response.cursor, pushCursor = pushUpTo, stream = SyncStreams.JOTTER)
+        applyJotterPull(response)
+        peers.touchLatency(peerId, latencyMs)
+        connections.recordSuccess(link.id, latencyMs)
+    }
+
+    private suspend fun syncAgendaLan(link: LinkCandidate, peer: DiscoveredPeer) {
+        val peerId = peer.deviceId
+        val pullCursor = database.peerPullCursor(peerId, SyncStreams.AGENDA)
+        val pushCursor = database.peerPushCursor(peerId, SyncStreams.AGENDA)
+        val pushUpTo = agendaSyncService.currentSeq()
+        val changes = agendaSyncService.changesSince(pushCursor)
+        val outgoing = AgendaSyncRequest(
+            cursor = pullCursor,
+            deviceId = database.deviceId(),
+            deviceName = deviceName,
+            events = changes.events,
+            deletions = changes.deletions
+        )
+        val (response, latencyMs) = remote.syncAgenda(
+            baseUrl = peer.baseUrl(),
+            token = database.authToken(),
+            request = outgoing,
+            timeoutMs = RemoteSyncClient.TIMEOUT_LAN_MS
+        )
+        database.setPeerCursors(peerId, pullCursor = response.cursor, pushCursor = pushUpTo, stream = SyncStreams.AGENDA)
+        applyAgendaPull(response)
+        connections.recordSuccess(link.id, latencyMs)
+    }
+
+    private suspend fun syncAgendaTimersLan(link: LinkCandidate, peer: DiscoveredPeer) {
+        val peerId = peer.deviceId
+        val pullCursor = database.peerPullCursor(peerId, SyncStreams.AGENDA_TIMERS)
+        val pushCursor = database.peerPushCursor(peerId, SyncStreams.AGENDA_TIMERS)
+        val pushUpTo = agendaTimersSyncService.currentSeq()
+        val changes = agendaTimersSyncService.changesSince(pushCursor)
+        val outgoing = AgendaTimerSyncRequest(
+            cursor = pullCursor,
+            deviceId = database.deviceId(),
+            deviceName = deviceName,
+            timers = changes.timers,
+            deletions = changes.deletions
+        )
+        val (response, latencyMs) = remote.syncAgendaTimers(
+            baseUrl = peer.baseUrl(),
+            token = database.authToken(),
+            request = outgoing,
+            timeoutMs = RemoteSyncClient.TIMEOUT_LAN_MS
+        )
+        database.setPeerCursors(
+            peerId,
+            pullCursor = response.cursor,
+            pushCursor = pushUpTo,
+            stream = SyncStreams.AGENDA_TIMERS
+        )
+        applyAgendaTimersPull(response)
+        connections.recordSuccess(link.id, latencyMs)
+    }
+
+    private suspend fun syncAllStreamsWithHub(link: LinkCandidate): Boolean {
+        val url = database.hubUrl()
+        val token = database.hubToken()
+        if (url.isNullOrBlank() || token.isNullOrBlank()) {
+            connections.recordFailure(link.id)
+            return false
+        }
+        return try {
+            syncJotterHub(link, url, token)
+            syncAgendaHub(link, url, token)
+            // Older hubs may not expose agenda-timers yet — don't fail the whole hop.
+            runCatching { syncAgendaTimersHub(link, url, token) }
+                .onFailure { log.debug("hub agenda-timers skipped: {}", it.message) }
+            val via = link.kind.name.lowercase()
+            activity.recordRemote(SyncStreams.JOTTER, via, url, ok = true)
+            activity.recordRemote(SyncStreams.AGENDA, via, url, ok = true)
+            activity.recordRemote(SyncStreams.AGENDA_TIMERS, via, url, ok = true)
+            true
         } catch (error: Exception) {
-            connections.recordFailure(ConnectionManager.HUB_ID)
+            connections.recordFailure(link.id)
+            activity.recordRemote(SyncStreams.JOTTER, link.kind.name.lowercase(), url, ok = false)
             log.warn("hub sync failed: {}", error.message)
+            false
         }
     }
 
-    private fun applyRemotePull(response: SyncResponse) {
+    private suspend fun syncJotterHub(link: LinkCandidate, url: String, token: String) {
+        val pullCursor = database.hubPullCursor(SyncStreams.JOTTER)
+        val pushCursor = database.hubPushCursor(SyncStreams.JOTTER)
+        val pushUpTo = syncService.currentSeq()
+        val changes = syncService.changesSince(pushCursor)
+        val outgoing = SyncRequest(
+            cursor = pullCursor,
+            deviceId = database.deviceId(),
+            deviceName = deviceName,
+            notes = changes.notes,
+            deletions = changes.deletions,
+            categories = changes.categories
+        )
+        val (response, latencyMs) = remote.sync(url, token, outgoing, timeoutMs = RemoteSyncClient.TIMEOUT_HUB_MS)
+        database.setHubPullCursor(SyncStreams.JOTTER, response.cursor)
+        database.setHubPushCursor(SyncStreams.JOTTER, pushUpTo)
+        applyJotterPull(response)
+        connections.recordSuccess(link.id, latencyMs)
+    }
+
+    private suspend fun syncAgendaHub(link: LinkCandidate, url: String, token: String) {
+        val pullCursor = database.hubPullCursor(SyncStreams.AGENDA)
+        val pushCursor = database.hubPushCursor(SyncStreams.AGENDA)
+        val pushUpTo = agendaSyncService.currentSeq()
+        val changes = agendaSyncService.changesSince(pushCursor)
+        val outgoing = AgendaSyncRequest(
+            cursor = pullCursor,
+            deviceId = database.deviceId(),
+            deviceName = deviceName,
+            events = changes.events,
+            deletions = changes.deletions
+        )
+        val (response, latencyMs) = remote.syncAgenda(
+            url, token, outgoing, timeoutMs = RemoteSyncClient.TIMEOUT_HUB_MS
+        )
+        database.setHubPullCursor(SyncStreams.AGENDA, response.cursor)
+        database.setHubPushCursor(SyncStreams.AGENDA, pushUpTo)
+        applyAgendaPull(response)
+        connections.recordSuccess(link.id, latencyMs)
+    }
+
+    private suspend fun syncAgendaTimersHub(link: LinkCandidate, url: String, token: String) {
+        val pullCursor = database.hubPullCursor(SyncStreams.AGENDA_TIMERS)
+        val pushCursor = database.hubPushCursor(SyncStreams.AGENDA_TIMERS)
+        val pushUpTo = agendaTimersSyncService.currentSeq()
+        val changes = agendaTimersSyncService.changesSince(pushCursor)
+        val outgoing = AgendaTimerSyncRequest(
+            cursor = pullCursor,
+            deviceId = database.deviceId(),
+            deviceName = deviceName,
+            timers = changes.timers,
+            deletions = changes.deletions
+        )
+        val (response, latencyMs) = remote.syncAgendaTimers(
+            url, token, outgoing, timeoutMs = RemoteSyncClient.TIMEOUT_HUB_MS
+        )
+        database.setHubPullCursor(SyncStreams.AGENDA_TIMERS, response.cursor)
+        database.setHubPushCursor(SyncStreams.AGENDA_TIMERS, pushUpTo)
+        applyAgendaTimersPull(response)
+        connections.recordSuccess(link.id, latencyMs)
+    }
+
+    private fun applyJotterPull(response: SyncResponse) {
         if (response.notes.isEmpty() && response.deletions.isEmpty() && response.categories.isEmpty()) {
             return
         }
@@ -185,7 +423,34 @@ class SyncOrchestrator(
         )
     }
 
+    private fun applyAgendaPull(response: AgendaSyncResponse) {
+        if (response.events.isEmpty() && response.deletions.isEmpty()) return
+        agendaSyncService.sync(
+            AgendaSyncRequest(
+                cursor = agendaSyncService.currentSeq(),
+                deviceId = database.deviceId(),
+                deviceName = deviceName,
+                events = response.events,
+                deletions = response.deletions
+            )
+        )
+    }
+
+    private fun applyAgendaTimersPull(response: AgendaTimerSyncResponse) {
+        if (response.timers.isEmpty() && response.deletions.isEmpty()) return
+        agendaTimersSyncService.sync(
+            AgendaTimerSyncRequest(
+                cursor = agendaTimersSyncService.currentSeq(),
+                deviceId = database.deviceId(),
+                deviceName = deviceName,
+                timers = response.timers,
+                deletions = response.deletions
+            )
+        )
+    }
+
     companion object {
         const val LAN_PERIOD_MS = 1_000L
+        const val MAX_ATTEMPTS_PER_TICK = 3
     }
 }

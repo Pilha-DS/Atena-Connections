@@ -26,14 +26,14 @@ data class DiscoveredPeer(
     val lastSeenAt: Long = System.currentTimeMillis(),
     val latencyMs: Long? = null
 ) {
-    fun toDto(): PeerDto = PeerDto(
+    fun toDto(paired: Boolean = false): PeerDto = PeerDto(
         deviceId = deviceId,
         deviceName = deviceName,
         host = host,
         port = port,
         lastSeenAt = lastSeenAt,
         latencyMs = latencyMs,
-        paired = true
+        paired = paired
     )
 
     fun baseUrl(): String = "http://$host:$port"
@@ -43,8 +43,15 @@ class PeerRegistry {
 
     private val peers = ConcurrentHashMap<String, DiscoveredPeer>()
 
+    /** Optional hook for bus events (device.connected / device.disconnected). */
+    @Volatile
+    var listener: PeerListener? = null
+
     fun upsert(peer: DiscoveredPeer) {
-        peers[peer.deviceId] = peer
+        val previous = peers.put(peer.deviceId, peer)
+        if (previous == null) {
+            listener?.onPeerConnected(peer)
+        }
     }
 
     fun touchLatency(deviceId: String, latencyMs: Long) {
@@ -54,7 +61,10 @@ class PeerRegistry {
     }
 
     fun remove(deviceId: String) {
-        peers.remove(deviceId)
+        val removed = peers.remove(deviceId)
+        if (removed != null) {
+            listener?.onPeerDisconnected(removed)
+        }
     }
 
     fun get(deviceId: String): DiscoveredPeer? = peers[deviceId]
@@ -63,8 +73,24 @@ class PeerRegistry {
         .sortedByDescending { it.lastSeenAt }
         .toList()
 
-    fun prune(olderThanMs: Long = 60_000L) {
+    /** Removes stale peers and returns their device ids so callers can drop orphan links. */
+    fun prune(olderThanMs: Long = 60_000L): List<String> {
         val cutoff = System.currentTimeMillis() - olderThanMs
-        peers.entries.removeIf { it.value.lastSeenAt < cutoff }
+        val removed = mutableListOf<String>()
+        peers.entries.removeIf { entry ->
+            if (entry.value.lastSeenAt < cutoff) {
+                removed.add(entry.key)
+                listener?.onPeerDisconnected(entry.value)
+                true
+            } else {
+                false
+            }
+        }
+        return removed
     }
+}
+
+interface PeerListener {
+    fun onPeerConnected(peer: DiscoveredPeer)
+    fun onPeerDisconnected(peer: DiscoveredPeer)
 }

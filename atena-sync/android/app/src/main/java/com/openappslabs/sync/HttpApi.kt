@@ -16,6 +16,7 @@
 
 package com.openappslabs.sync
 
+import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.application.Application
@@ -26,6 +27,8 @@ import io.ktor.server.plugins.statuspages.StatusPages
 import io.ktor.server.request.header
 import io.ktor.server.request.receive
 import io.ktor.server.response.respond
+import io.ktor.server.response.respondText
+import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.put
@@ -39,7 +42,12 @@ fun Application.configureSyncApi(
     connections: ConnectionManager,
     peers: PeerRegistry,
     config: Config,
-    loopbackOnlySetup: Boolean
+    loopbackOnlySetup: Boolean,
+    instances: InstanceRegistry,
+    messaging: MessagingService,
+    events: EventBus,
+    pairing: PairingService,
+    networkKind: () -> NetworkKind = { NetworkDetector.current() }
 ) {
     val json = Json {
         ignoreUnknownKeys = true
@@ -70,6 +78,27 @@ fun Application.configureSyncApi(
             )
         }
 
+        get("/") {
+            if (call.request.local.remoteHost !in LOOPBACK_HOSTS) {
+                call.respond(HttpStatusCode.Forbidden, ErrorResponse("status page only on loopback"))
+                return@get
+            }
+            val status = buildStatusResponse(
+                database, orchestrator, connections, peers, config, networkKind
+            )
+            call.respondText(StatusPage.render(status), ContentType.Text.Html)
+        }
+
+        get("/v1/status") {
+            val onLoopback = call.request.local.remoteHost in LOOPBACK_HOSTS
+            if (!onLoopback && !authorize(call, database)) return@get
+            call.respond(
+                buildStatusResponse(
+                    database, orchestrator, connections, peers, config, networkKind
+                )
+            )
+        }
+
         get("/v1/setup") {
             if (loopbackOnlySetup && call.request.local.remoteHost !in LOOPBACK_HOSTS) {
                 call.respond(HttpStatusCode.Forbidden, ErrorResponse("setup only on loopback"))
@@ -81,6 +110,45 @@ fun Application.configureSyncApi(
                     loopbackUrl = "http://127.0.0.1:${config.loopbackPort}",
                     deviceId = database.deviceId(),
                     deviceName = config.deviceName
+                )
+            )
+        }
+
+        put("/v1/token") {
+            if (call.request.local.remoteHost !in LOOPBACK_HOSTS) {
+                call.respond(HttpStatusCode.Forbidden, ErrorResponse("token write only on loopback"))
+                return@put
+            }
+            val body = call.receive<TokenUpdateRequest>()
+            val cleaned = body.token.trim()
+            if (cleaned.length < 8) {
+                call.respond(
+                    HttpStatusCode.BadRequest,
+                    TokenUpdateResponse(ok = false, message = "token too short")
+                )
+                return@put
+            }
+            database.setAuthToken(cleaned)
+            call.respond(TokenUpdateResponse(ok = true, message = "token updated"))
+        }
+
+        get("/v1/sync-history") {
+            val onLoopback = call.request.local.remoteHost in LOOPBACK_HOSTS
+            if (!onLoopback && !authorize(call, database)) return@get
+            val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 200
+            call.respond(
+                SyncHistoryResponse(
+                    samples = orchestrator.activity().history(limit).map {
+                        SyncHistorySampleDto(
+                            t = it.t,
+                            stream = it.stream,
+                            ok = it.ok,
+                            via = it.via,
+                            target = it.target,
+                            pushed = it.pushed,
+                            pulled = it.pulled
+                        )
+                    }
                 )
             )
         }
@@ -98,13 +166,118 @@ fun Application.configureSyncApi(
 
         get("/v1/peers") {
             if (!authorize(call, database)) return@get
-            call.respond(PeersResponse(peers = peers.all().map { it.toDto() }))
+            val paired = database.pairedDeviceIds()
+            call.respond(
+                PeersResponse(peers = peers.all().map { it.toDto(paired = it.deviceId in paired) })
+            )
+        }
+
+        // Nearby pairing (offer/complete are LAN-open; accept/request stay loopback).
+        get("/v1/pair/status") {
+            if (call.request.local.remoteHost !in LOOPBACK_HOSTS) {
+                call.respond(HttpStatusCode.Forbidden, ErrorResponse("pair status only on loopback"))
+                return@get
+            }
+            call.respond(pairing.status())
+        }
+
+        post("/v1/pair/offer") {
+            val body = call.receive<PairOffer>()
+            call.respond(pairing.receiveOffer(body))
+        }
+
+        post("/v1/pair/complete") {
+            val body = call.receive<PairComplete>()
+            call.respond(pairing.receiveComplete(body))
+        }
+
+        // Firewall-safe: requester pulls acceptance published by the peer.
+        get("/v1/pair/pull") {
+            val deviceId = call.request.queryParameters["deviceId"].orEmpty()
+            val complete = pairing.pullAcceptance(deviceId)
+            if (complete == null) {
+                call.respond(HttpStatusCode.NoContent)
+            } else {
+                call.respond(complete)
+            }
+        }
+
+        post("/v1/pair/request") {
+            if (call.request.local.remoteHost !in LOOPBACK_HOSTS) {
+                call.respond(HttpStatusCode.Forbidden, ErrorResponse("pair request only on loopback"))
+                return@post
+            }
+            val body = call.receive<PairDeviceRequest>()
+            call.respond(pairing.requestLink(body.deviceId))
+        }
+
+        post("/v1/pair/accept") {
+            if (call.request.local.remoteHost !in LOOPBACK_HOSTS) {
+                call.respond(HttpStatusCode.Forbidden, ErrorResponse("pair accept only on loopback"))
+                return@post
+            }
+            val body = call.receive<PairDeviceRequest>()
+            call.respond(pairing.accept(body.deviceId))
+        }
+
+        post("/v1/pair/reject") {
+            if (call.request.local.remoteHost !in LOOPBACK_HOSTS) {
+                call.respond(HttpStatusCode.Forbidden, ErrorResponse("pair reject only on loopback"))
+                return@post
+            }
+            val body = call.receive<PairDeviceRequest>()
+            call.respond(pairing.reject(body.deviceId))
+        }
+
+        get("/v1/transports") {
+            if (!authorize(call, database)) return@get
+            val network = networkKind()
+            val hubConfigured = !database.hubUrl().isNullOrBlank() && !database.hubToken().isNullOrBlank()
+            call.respond(
+                TransportsResponse(
+                    transports = connections.policy().toDtoList(connections, hubConfigured, network),
+                    network = network.name.lowercase()
+                )
+            )
+        }
+
+        put("/v1/transports") {
+            if (!authorize(call, database)) return@put
+            if (loopbackOnlySetup && call.request.local.remoteHost !in LOOPBACK_HOSTS) {
+                call.respond(HttpStatusCode.Forbidden, ErrorResponse("transports write only on loopback"))
+                return@put
+            }
+            val body = call.receive<TransportsUpdateRequest>()
+            connections.policy().apply(
+                mapOf(
+                    TransportPolicy.ID_LAN to body.lan,
+                    TransportPolicy.ID_HUB_WIFI to body.hub_wifi,
+                    TransportPolicy.ID_HUB_CELLULAR to body.hub_cellular,
+                    TransportPolicy.ID_WIFI_DIRECT to body.wifi_direct,
+                    TransportPolicy.ID_BLUETOOTH to body.bluetooth
+                )
+            )
+            connections.policy().persist(database)
+            orchestrator.refreshHubLink()
+            val network = networkKind()
+            val hubConfigured = !database.hubUrl().isNullOrBlank() && !database.hubToken().isNullOrBlank()
+            call.respond(
+                TransportsResponse(
+                    transports = connections.policy().toDtoList(connections, hubConfigured, network),
+                    network = network.name.lowercase()
+                )
+            )
         }
 
         get("/v1/hub") {
             if (!authorize(call, database)) return@get
             val url = database.hubUrl().orEmpty()
-            call.respond(HubConfigResponse(url = url, configured = url.isNotBlank() && !database.hubToken().isNullOrBlank()))
+            call.respond(
+                HubConfigResponse(
+                    url = url,
+                    configured = url.isNotBlank() && !database.hubToken().isNullOrBlank()
+                )
+            )
         }
 
         put("/v1/hub") {
@@ -133,6 +306,273 @@ fun Application.configureSyncApi(
             val request = call.receive<SyncRequest>()
             val response = orchestrator.handleLocalSync(request, fromPeer = !loopbackOnlySetup)
             call.respond(response)
+        }
+
+        post("/v1/streams/agenda/sync") {
+            if (!authorize(call, database)) return@post
+            val request = call.receive<AgendaSyncRequest>()
+            call.respond(orchestrator.handleAgendaSync(request, fromPeer = !loopbackOnlySetup))
+        }
+
+        post("/api/v1/tools/agenda/sync") {
+            if (!authorize(call, database)) return@post
+            val request = call.receive<AgendaSyncRequest>()
+            call.respond(orchestrator.handleAgendaSync(request, fromPeer = !loopbackOnlySetup))
+        }
+
+        post("/v1/streams/agenda-timers/sync") {
+            if (!authorize(call, database)) return@post
+            val request = call.receive<AgendaTimerSyncRequest>()
+            call.respond(orchestrator.handleAgendaTimersSync(request, fromPeer = !loopbackOnlySetup))
+        }
+
+        post("/api/v1/tools/agenda/timers/sync") {
+            if (!authorize(call, database)) return@post
+            val request = call.receive<AgendaTimerSyncRequest>()
+            call.respond(orchestrator.handleAgendaTimersSync(request, fromPeer = !loopbackOnlySetup))
+        }
+
+        // --- Universal bus (v0): instances / markers / devices / events / messaging ---
+
+        post("/v1/instances") {
+            if (!authorize(call, database)) return@post
+            if (call.request.local.remoteHost !in LOOPBACK_HOSTS) {
+                call.respond(HttpStatusCode.Forbidden, ErrorResponse("register_instance only on loopback"))
+                return@post
+            }
+            val body = call.receive<RegisterInstanceRequest>()
+            call.respond(instances.register(body))
+        }
+
+        get("/v1/instances") {
+            if (!authorize(call, database)) return@get
+            call.respond(InstancesListResponse(instances = instances.listLocal()))
+        }
+
+        get("/v1/instances/{id}") {
+            if (!authorize(call, database)) return@get
+            val id = call.parameters["id"].orEmpty()
+            val found = instances.get(id)
+            if (found == null) {
+                call.respond(HttpStatusCode.NotFound, ErrorResponse("instance not found"))
+                return@get
+            }
+            call.respond(found)
+        }
+
+        put("/v1/instances/{id}/markers") {
+            if (!authorize(call, database)) return@put
+            if (call.request.local.remoteHost !in LOOPBACK_HOSTS) {
+                call.respond(HttpStatusCode.Forbidden, ErrorResponse("set_markers only on loopback"))
+                return@put
+            }
+            val id = call.parameters["id"].orEmpty()
+            val body = call.receive<SetMarkersRequest>()
+            val updated = instances.setMarkers(id, body.markers)
+            if (updated == null) {
+                call.respond(HttpStatusCode.NotFound, ErrorResponse("instance not found"))
+                return@put
+            }
+            call.respond(updated)
+        }
+
+        delete("/v1/instances/{id}") {
+            if (!authorize(call, database)) return@delete
+            if (call.request.local.remoteHost !in LOOPBACK_HOSTS) {
+                call.respond(HttpStatusCode.Forbidden, ErrorResponse("unregister only on loopback"))
+                return@delete
+            }
+            val id = call.parameters["id"].orEmpty()
+            if (!instances.remove(id)) {
+                call.respond(HttpStatusCode.NotFound, ErrorResponse("instance not found"))
+                return@delete
+            }
+            call.respond(OkResponse())
+        }
+
+        post("/v1/discover") {
+            if (!authorize(call, database)) return@post
+            val body = call.receive<DiscoverRequest>()
+            call.respond(
+                DiscoverResponse(
+                    instances = instances.discover(
+                        marker = body.marker,
+                        deviceId = body.deviceId,
+                        instanceId = body.instanceId,
+                        includeRemote = body.includeRemote
+                    )
+                )
+            )
+        }
+
+        get("/v1/discover") {
+            if (!authorize(call, database)) return@get
+            val marker = call.request.queryParameters["marker"].orEmpty()
+            val deviceId = call.request.queryParameters["deviceId"].orEmpty()
+            val instanceId = call.request.queryParameters["instanceId"].orEmpty()
+            val includeRemote = call.request.queryParameters["includeRemote"]?.toBooleanStrictOrNull() ?: true
+            call.respond(
+                DiscoverResponse(
+                    instances = instances.discover(
+                        marker = marker,
+                        deviceId = deviceId,
+                        instanceId = instanceId,
+                        includeRemote = includeRemote
+                    )
+                )
+            )
+        }
+
+        get("/v1/devices") {
+            if (!authorize(call, database)) return@get
+            call.respond(
+                DevicesResponse(
+                    local = DeviceDto(
+                        deviceId = database.deviceId(),
+                        deviceName = config.deviceName,
+                        host = "127.0.0.1",
+                        port = config.loopbackPort,
+                        lastSeenAt = System.currentTimeMillis(),
+                        local = true
+                    ),
+                    peers = peers.all().map {
+                        DeviceDto(
+                            deviceId = it.deviceId,
+                            deviceName = it.deviceName,
+                            host = it.host,
+                            port = it.port,
+                            lastSeenAt = it.lastSeenAt,
+                            local = false
+                        )
+                    }
+                )
+            )
+        }
+
+        get("/v1/events") {
+            if (!authorize(call, database)) return@get
+            if (call.request.local.remoteHost !in LOOPBACK_HOSTS) {
+                call.respond(HttpStatusCode.Forbidden, ErrorResponse("events only on loopback"))
+                return@get
+            }
+            val since = call.request.queryParameters["since"]?.toLongOrNull() ?: 0L
+            val wait = call.request.queryParameters["wait"]?.toLongOrNull() ?: 20_000L
+            val waitMs = wait.coerceIn(0L, 30_000L)
+            if (waitMs <= 0L) {
+                call.respond(EventsResponse(events = events.since(since), nextSince = events.nextSince()))
+            } else {
+                call.respond(events.poll(since, waitMs))
+            }
+        }
+
+        get("/v1/grants") {
+            if (!authorize(call, database)) return@get
+            if (call.request.local.remoteHost !in LOOPBACK_HOSTS) {
+                call.respond(HttpStatusCode.Forbidden, ErrorResponse("grants only on loopback"))
+                return@get
+            }
+            val localInstanceId = call.request.queryParameters["localInstanceId"].orEmpty()
+            call.respond(GrantsResponse(grants = messaging.listGrants(localInstanceId)))
+        }
+
+        post("/v1/grants") {
+            if (!authorize(call, database)) return@post
+            if (call.request.local.remoteHost !in LOOPBACK_HOSTS) {
+                call.respond(HttpStatusCode.Forbidden, ErrorResponse("grants only on loopback"))
+                return@post
+            }
+            val body = call.receive<GrantRequest>()
+            runCatching { messaging.addGrant(body) }
+                .onSuccess { call.respond(it) }
+                .onFailure {
+                    call.respond(HttpStatusCode.BadRequest, ErrorResponse(it.message ?: "grant failed"))
+                }
+        }
+
+        delete("/v1/grants/{id}") {
+            if (!authorize(call, database)) return@delete
+            if (call.request.local.remoteHost !in LOOPBACK_HOSTS) {
+                call.respond(HttpStatusCode.Forbidden, ErrorResponse("grants only on loopback"))
+                return@delete
+            }
+            val id = call.parameters["id"].orEmpty()
+            if (!messaging.revokeGrant(id)) {
+                call.respond(HttpStatusCode.NotFound, ErrorResponse("grant not found"))
+                return@delete
+            }
+            call.respond(OkResponse())
+        }
+
+        post("/v1/bus/send") {
+            if (!authorize(call, database)) return@post
+            if (call.request.local.remoteHost !in LOOPBACK_HOSTS) {
+                call.respond(HttpStatusCode.Forbidden, ErrorResponse("send only on loopback"))
+                return@post
+            }
+            val body = call.receive<SendMessageRequest>()
+            runCatching { messaging.send(body) }
+                .onSuccess { call.respond(it) }
+                .onFailure {
+                    call.respond(HttpStatusCode.BadRequest, ErrorResponse(it.message ?: "send failed"))
+                }
+        }
+
+        post("/v1/bus/broadcast") {
+            if (!authorize(call, database)) return@post
+            if (call.request.local.remoteHost !in LOOPBACK_HOSTS) {
+                call.respond(HttpStatusCode.Forbidden, ErrorResponse("broadcast only on loopback"))
+                return@post
+            }
+            val body = call.receive<BroadcastRequest>()
+            runCatching { messaging.broadcast(body) }
+                .onSuccess { call.respond(it) }
+                .onFailure {
+                    call.respond(HttpStatusCode.BadRequest, ErrorResponse(it.message ?: "broadcast failed"))
+                }
+        }
+
+        get("/v1/bus/inbox") {
+            if (!authorize(call, database)) return@get
+            if (call.request.local.remoteHost !in LOOPBACK_HOSTS) {
+                call.respond(HttpStatusCode.Forbidden, ErrorResponse("inbox only on loopback"))
+                return@get
+            }
+            val toInstanceId = call.request.queryParameters["toInstanceId"].orEmpty()
+            if (toInstanceId.isBlank()) {
+                call.respond(HttpStatusCode.BadRequest, ErrorResponse("toInstanceId required"))
+                return@get
+            }
+            val after = call.request.queryParameters["after"].orEmpty()
+            val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 100
+            call.respond(
+                MessagesResponse(messages = messaging.pullInbox(toInstanceId, after, limit))
+            )
+        }
+
+        post("/v1/bus/ack") {
+            if (!authorize(call, database)) return@post
+            if (call.request.local.remoteHost !in LOOPBACK_HOSTS) {
+                call.respond(HttpStatusCode.Forbidden, ErrorResponse("ack only on loopback"))
+                return@post
+            }
+            val id = call.request.queryParameters["id"].orEmpty().ifBlank {
+                call.receive<AckMessageRequest>().id
+            }
+            if (!messaging.ack(id)) {
+                call.respond(HttpStatusCode.NotFound, ErrorResponse("message not found"))
+                return@post
+            }
+            call.respond(OkResponse())
+        }
+
+        post("/v1/bus/deliver") {
+            if (!authorize(call, database)) return@post
+            val body = call.receive<MessageDto>()
+            if (!messaging.acceptRemoteDelivery(body)) {
+                call.respond(HttpStatusCode.Forbidden, ErrorResponse("delivery rejected"))
+                return@post
+            }
+            call.respond(OkResponse())
         }
     }
 }

@@ -18,4 +18,8 @@ package com.openappslabs.sync
 
 import android.app.Application
 
-class SyncApp : Application()
+class SyncApp : Application() {
+    companion object {
+        fun serverOrNull(): AndroidServer? = SyncForegroundService.activeServer
+    }
+}

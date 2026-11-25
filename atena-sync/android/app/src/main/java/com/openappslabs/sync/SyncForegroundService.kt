@@ -40,13 +40,23 @@ class SyncForegroundService : Service() {
         }
         startForeground(NOTIFICATION_ID, buildNotification())
         if (server == null) {
-            server = AndroidServer(applicationContext).also { it.start() }
+            try {
+                server = AndroidServer(applicationContext).also { it.start() }
+                activeServer = server
+            } catch (error: Throwable) {
+                android.util.Log.e("AtenaSyncAndroid", "failed to start server", error)
+                // Keep the foreground service (and the activity process) alive so
+                // the UI can show the failure instead of the app vanishing.
+                server = null
+                activeServer = null
+            }
         }
         return START_STICKY
     }
 
     override fun onDestroy() {
         server?.close()
+        if (activeServer === server) activeServer = null
         server = null
         super.onDestroy()
     }
@@ -81,6 +91,10 @@ class SyncForegroundService : Service() {
         const val CHANNEL_ID = "atena_sync"
         const val NOTIFICATION_ID = 18765
         const val ACTION_STOP = "com.openappslabs.sync.STOP"
+
+        @Volatile
+        var activeServer: AndroidServer? = null
+            private set
 
         fun start(context: Context) {
             val intent = Intent(context, SyncForegroundService::class.java)

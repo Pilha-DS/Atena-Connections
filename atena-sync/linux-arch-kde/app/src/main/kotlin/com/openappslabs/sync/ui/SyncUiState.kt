@@ -1,0 +1,154 @@
+/*
+ * Copyright (c) 2026 Open Apps Labs
+ *
+ * This file is part of Atena Sync
+ */
+
+package com.openappslabs.sync.ui
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+enum class MasterSection { Dashboard, Sync, Apps }
+
+enum class DashboardTab { Overview }
+
+enum class SyncTab { Devices, Requests, Manual, Transports }
+
+enum class AppsTab { Connected, Streams }
+
+class SyncUiState(
+    private val api: ApiClient = ApiClient(),
+    private val scope: CoroutineScope
+) {
+    var master by mutableStateOf(MasterSection.Dashboard)
+    var dashboardTab by mutableStateOf(DashboardTab.Overview)
+    var syncTab by mutableStateOf(SyncTab.Devices)
+    var appsTab by mutableStateOf(AppsTab.Connected)
+
+    var status by mutableStateOf(StatusResponse())
+        private set
+    var pair by mutableStateOf(PairStatusResponse())
+        private set
+    var history by mutableStateOf(SyncHistoryResponse())
+        private set
+    var transports by mutableStateOf(TransportsResponse())
+        private set
+    var instances by mutableStateOf(InstancesListResponse())
+        private set
+    var setup by mutableStateOf(SetupResponse())
+        private set
+    var hub by mutableStateOf(HubConfigResponse())
+        private set
+
+    var daemonOnline by mutableStateOf(false)
+        private set
+    var errorMessage by mutableStateOf<String?>(null)
+        private set
+    var actionMessage by mutableStateOf<String?>(null)
+        private set
+    var busy by mutableStateOf(false)
+        private set
+
+    var manualToken by mutableStateOf("")
+    var hubUrlDraft by mutableStateOf("")
+    var hubTokenDraft by mutableStateOf("")
+
+    private var pollJob: Job? = null
+
+    fun start() {
+        pollJob?.cancel()
+        pollJob = scope.launch {
+            while (isActive) {
+                refresh()
+                delay(2_500)
+            }
+        }
+    }
+
+    fun stop() {
+        pollJob?.cancel()
+        pollJob = null
+    }
+
+    suspend fun refresh() {
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val s = api.setup()
+                api.token = s.token
+                setup = s
+                status = api.status()
+                pair = api.pairStatus()
+                history = api.syncHistory()
+                transports = runCatching { api.transports() }.getOrDefault(TransportsResponse())
+                instances = runCatching { api.instances() }.getOrDefault(InstancesListResponse())
+                hub = runCatching { api.hub() }.getOrDefault(HubConfigResponse())
+                if (hubUrlDraft.isBlank()) hubUrlDraft = hub.url
+                daemonOnline = true
+                errorMessage = null
+            }.onFailure {
+                daemonOnline = false
+                errorMessage = it.message ?: "daemon offline"
+            }
+        }
+    }
+
+    fun linkDevice(deviceId: String) = runAction { api.pairRequest(deviceId) }
+
+    fun acceptOffer(deviceId: String) = runAction { api.pairAccept(deviceId) }
+
+    fun rejectOffer(deviceId: String) = runAction { api.pairReject(deviceId) }
+
+    fun applyManualToken() = runAction {
+        val result = api.setToken(manualToken)
+        if (result.ok) {
+            api.token = manualToken.trim()
+            setup = api.setup()
+        }
+        PairActionResponse(ok = result.ok, message = result.message)
+    }
+
+    fun setTransport(id: String, enabled: Boolean) = runAction {
+        val body = when (id) {
+            "lan" -> TransportsUpdateRequest(lan = enabled)
+            "hub_wifi" -> TransportsUpdateRequest(hub_wifi = enabled)
+            "hub_cellular" -> TransportsUpdateRequest(hub_cellular = enabled)
+            "wifi_direct" -> TransportsUpdateRequest(wifi_direct = enabled)
+            "bluetooth" -> TransportsUpdateRequest(bluetooth = enabled)
+            else -> TransportsUpdateRequest()
+        }
+        transports = api.setTransports(body)
+        PairActionResponse(ok = true, message = "transportes atualizados")
+    }
+
+    fun applyHub() = runAction {
+        hub = api.setHub(hubUrlDraft.trim(), hubTokenDraft.trim())
+        PairActionResponse(
+            ok = hub.configured || hubUrlDraft.isBlank(),
+            message = if (hub.configured) "hub configurado" else "hub limpo / incompleto"
+        )
+    }
+
+    private fun runAction(block: () -> PairActionResponse) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching(block).getOrElse {
+                    PairActionResponse(ok = false, message = it.message ?: "erro")
+                }
+            }
+            actionMessage = result.message
+            busy = false
+            refresh()
+        }
+    }
+}

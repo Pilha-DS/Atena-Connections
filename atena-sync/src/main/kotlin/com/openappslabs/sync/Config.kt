@@ -34,6 +34,7 @@ import java.util.UUID
  *  - `ATENA_SYNC_DEVICE_NAME`    shown to peers
  *  - `ATENA_SYNC_DEVICE_ID`      stable id; otherwise generated
  *  - `ATENA_SYNC_DISABLE_MDNS`   set to 1 to skip discovery
+ *  - `ATENA_SYNC_TRANSPORTS`     csv bootstrap, e.g. `lan,hub_wifi` (default: lan+hub_wifi)
  */
 data class Config(
     val loopbackPort: Int,
@@ -44,7 +45,8 @@ data class Config(
     val hubToken: String?,
     val deviceName: String,
     val deviceIdOverride: String?,
-    val disableMdns: Boolean
+    val disableMdns: Boolean,
+    val transportsCsv: String? = null
 ) {
     val databaseFile: Path get() = dataDir.resolve("atena-sync.db")
 
@@ -68,7 +70,8 @@ data class Config(
                     ?: runCatching { InetAddress.getLocalHost().hostName }.getOrNull()?.take(40)
                     ?: "atena-sync",
                 deviceIdOverride = value("ATENA_SYNC_DEVICE_ID"),
-                disableMdns = value("ATENA_SYNC_DISABLE_MDNS") in setOf("1", "true", "yes")
+                disableMdns = value("ATENA_SYNC_DISABLE_MDNS") in setOf("1", "true", "yes"),
+                transportsCsv = value("ATENA_SYNC_TRANSPORTS")
             )
         }
     }

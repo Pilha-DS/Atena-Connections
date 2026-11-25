@@ -1,0 +1,747 @@
+/*
+ * Copyright (c) 2026 Open Apps Labs
+ *
+ * This file is part of Atena Sync
+ */
+
+package com.openappslabs.sync.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.openappslabs.sync.ui.theme.LocalKdeColors
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private val SideRadius = RoundedCornerShape(8.dp)
+private val PanelRadius = RoundedCornerShape(10.dp)
+
+@Composable
+fun SyncUiApp() {
+    val scope = rememberCoroutineScope()
+    val state = remember { SyncUiState(scope = scope) }
+    val kde = LocalKdeColors.current
+    DisposableEffect(Unit) {
+        state.start()
+        onDispose { state.stop() }
+    }
+
+    Row(Modifier.fillMaxSize().background(kde.background)) {
+        MasterSidebar(state)
+        Column(
+            Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .background(kde.background)
+        ) {
+            SubmenuBar(state)
+            HorizontalDivider(color = kde.outline, thickness = 1.dp)
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 32.dp, vertical = 22.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                StatusBanner(state)
+                Spacer(Modifier.height(8.dp))
+                when (state.master) {
+                    MasterSection.Dashboard -> DashboardPane(state)
+                    MasterSection.Sync -> SyncPane(state)
+                    MasterSection.Apps -> AppsPane(state)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MasterSidebar(state: SyncUiState) {
+    val kde = LocalKdeColors.current
+    Column(
+        Modifier
+            .width(212.dp)
+            .fillMaxHeight()
+            .background(kde.sidebar)
+            .padding(horizontal = 12.dp, vertical = 18.dp)
+    ) {
+        Text(
+            "Atena Sync",
+            style = MaterialTheme.typography.titleLarge,
+            color = kde.foreground,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+        )
+        Text(
+            "Console local",
+            style = MaterialTheme.typography.bodySmall,
+            color = kde.muted,
+            modifier = Modifier.padding(horizontal = 10.dp).padding(bottom = 18.dp)
+        )
+        MasterSection.entries.forEach { section ->
+            val selected = state.master == section
+            val label = when (section) {
+                MasterSection.Dashboard -> "Dashboard"
+                MasterSection.Sync -> "Sync"
+                MasterSection.Apps -> "Apps"
+            }
+            val interaction = remember { MutableInteractionSource() }
+            val hovered by interaction.collectIsHoveredAsState()
+            val bg = when {
+                selected -> kde.selectionSoft
+                hovered -> kde.foreground.copy(alpha = 0.06f)
+                else -> Color.Transparent
+            }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 2.dp)
+                    .clip(SideRadius)
+                    .background(bg)
+                    .hoverable(interaction)
+                    .clickable { state.master = section }
+                    .padding(horizontal = 12.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(if (selected) kde.accent else kde.muted.copy(alpha = 0.45f))
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (selected) kde.accent else kde.foreground
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SubmenuBar(state: SyncUiState) {
+    val kde = LocalKdeColors.current
+    val tabs: List<Pair<String, () -> Unit>> = when (state.master) {
+        MasterSection.Dashboard -> listOf(
+            "Visão geral" to { state.dashboardTab = DashboardTab.Overview }
+        )
+        MasterSection.Sync -> listOf(
+            "Dispositivos" to { state.syncTab = SyncTab.Devices },
+            "Pedidos" to { state.syncTab = SyncTab.Requests },
+            "Manual" to { state.syncTab = SyncTab.Manual },
+            "Transportes" to { state.syncTab = SyncTab.Transports }
+        )
+        MasterSection.Apps -> listOf(
+            "Conectados" to { state.appsTab = AppsTab.Connected },
+            "Streams" to { state.appsTab = AppsTab.Streams }
+        )
+    }
+    val selectedIndex = when (state.master) {
+        MasterSection.Dashboard -> 0
+        MasterSection.Sync -> state.syncTab.ordinal
+        MasterSection.Apps -> state.appsTab.ordinal
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(kde.background)
+            .padding(horizontal = 24.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        tabs.forEachIndexed { index, (label, onClick) ->
+            val selected = index == selectedIndex
+            Column(
+                Modifier
+                    .clickable(onClick = onClick)
+                    .padding(horizontal = 10.dp, vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    label,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (selected) kde.accent else kde.muted
+                )
+                Spacer(Modifier.height(8.dp))
+                Box(
+                    Modifier
+                        .height(2.dp)
+                        .width(if (selected) 28.dp else 0.dp)
+                        .clip(RoundedCornerShape(1.dp))
+                        .background(if (selected) kde.accent else Color.Transparent)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusBanner(state: SyncUiState) {
+    val kde = LocalKdeColors.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        val ok = state.daemonOnline
+        Box(
+            Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(if (ok) Color(0xFF3DDC97) else kde.negative)
+        )
+        Text(
+            if (ok) "Daemon online" else "Daemon offline",
+            style = MaterialTheme.typography.bodyMedium,
+            color = kde.foreground
+        )
+        state.errorMessage?.let {
+            Text("· $it", style = MaterialTheme.typography.bodySmall, color = kde.negative)
+        }
+        state.actionMessage?.let {
+            Text("· $it", style = MaterialTheme.typography.bodySmall, color = kde.accent)
+        }
+    }
+}
+
+@Composable
+private fun DashboardPane(state: SyncUiState) {
+    val kde = LocalKdeColors.current
+    SectionTitle("Dashboard")
+    Text(
+        "${state.status.deviceName.ifBlank { "este PC" }} · v${state.status.version}",
+        style = MaterialTheme.typography.bodyLarge,
+        color = kde.muted
+    )
+    Spacer(Modifier.height(16.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+        StatChip("Peers", "${state.status.peers.size}", Modifier.weight(1f))
+        StatChip(
+            "Hub",
+            if (state.status.hubConfigured) "ativo" else "off",
+            Modifier.weight(1f)
+        )
+        StatChip(
+            "Canal",
+            state.status.preferredLink ?: "—",
+            Modifier.weight(1f)
+        )
+        StatChip("Rede", humanNetwork(state.status.network), Modifier.weight(1f))
+    }
+    Spacer(Modifier.height(22.dp))
+    Text("Sincronizações", style = MaterialTheme.typography.titleLarge, color = kde.foreground)
+    Text(
+        "Atividade por stream desde o início do daemon",
+        style = MaterialTheme.typography.bodySmall,
+        color = kde.muted
+    )
+    Spacer(Modifier.height(12.dp))
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .clip(PanelRadius)
+            .background(kde.surface)
+            .border(1.dp, kde.outline, PanelRadius)
+            .padding(12.dp)
+    ) {
+        SyncHistoryChart(state.history.samples)
+    }
+    Spacer(Modifier.height(12.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+        LegendDot("jotter", Color(0xFF3DAEE9))
+        LegendDot("agenda", Color(0xFF27AE60))
+        LegendDot("timers", Color(0xFFF39C12))
+    }
+}
+
+@Composable
+private fun StatChip(label: String, value: String, modifier: Modifier = Modifier) {
+    val kde = LocalKdeColors.current
+    Column(
+        modifier
+            .clip(PanelRadius)
+            .background(kde.surface)
+            .border(1.dp, kde.outline, PanelRadius)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+    ) {
+        Text(label, style = MaterialTheme.typography.bodySmall, color = kde.muted)
+        Spacer(Modifier.height(4.dp))
+        Text(value, style = MaterialTheme.typography.titleMedium, color = kde.foreground)
+    }
+}
+
+@Composable
+private fun LegendDot(label: String, color: Color) {
+    val kde = LocalKdeColors.current
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Canvas(Modifier.size(10.dp)) { drawCircle(color) }
+        Spacer(Modifier.width(6.dp))
+        Text(label, style = MaterialTheme.typography.bodySmall, color = kde.muted)
+    }
+}
+
+@Composable
+private fun SyncPane(state: SyncUiState) {
+    when (state.syncTab) {
+        SyncTab.Devices -> SyncDevices(state)
+        SyncTab.Requests -> SyncRequests(state)
+        SyncTab.Manual -> SyncManual(state)
+        SyncTab.Transports -> SyncTransports(state)
+    }
+}
+
+@Composable
+private fun SyncDevices(state: SyncUiState) {
+    SectionTitle("Dispositivos linkados")
+    SettingsPanel {
+        if (state.pair.pairedDevices.isEmpty()) {
+            EmptyHint("Nenhum dispositivo linkado ainda.")
+        } else {
+            state.pair.pairedDevices.forEachIndexed { i, peer ->
+                if (i > 0) PanelDivider()
+                DeviceRow(
+                    title = peer.deviceName.ifBlank { peer.deviceId },
+                    subtitle = pairedSubtitle(peer.host, peer.port, state)
+                )
+            }
+        }
+    }
+    Spacer(Modifier.height(20.dp))
+    SectionTitle("Na mesma Wi‑Fi")
+    SettingsPanel {
+        val unpaired = state.pair.nearby.filter { !it.paired }
+        if (unpaired.isEmpty()) {
+            EmptyHint("Nenhum peer na Wi‑Fi. PC e celular precisam da mesma rede (não guest/VLAN).")
+        } else {
+            unpaired.forEachIndexed { i, peer ->
+                if (i > 0) PanelDivider()
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            peer.deviceName.ifBlank { peer.deviceId },
+                            style = MaterialTheme.typography.titleMedium,
+                            color = LocalKdeColors.current.foreground
+                        )
+                        Text(
+                            "Visível · ${peer.host}:${peer.port}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LocalKdeColors.current.muted
+                        )
+                    }
+                    Button(
+                        onClick = { state.linkDevice(peer.deviceId) },
+                        enabled = !state.busy,
+                        shape = SideRadius,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = LocalKdeColors.current.accent,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        )
+                    ) { Text("Linkar") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SyncRequests(state: SyncUiState) {
+    val kde = LocalKdeColors.current
+    SectionTitle("Pedidos para aceitar")
+    SettingsPanel {
+        if (state.pair.inbox.isEmpty()) {
+            EmptyHint("Nenhum pedido agora.")
+        } else {
+            state.pair.inbox.forEachIndexed { i, offer ->
+                if (i > 0) PanelDivider()
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            offer.fromDeviceName.ifBlank { offer.fromDeviceId },
+                            style = MaterialTheme.typography.titleMedium,
+                            color = kde.foreground
+                        )
+                        Text(
+                            "Quer linkar · ${fmt(offer.at)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = kde.muted
+                        )
+                    }
+                    Button(
+                        onClick = { state.acceptOffer(offer.fromDeviceId) },
+                        enabled = !state.busy,
+                        shape = SideRadius
+                    ) { Text("Aceitar") }
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(
+                        onClick = { state.rejectOffer(offer.fromDeviceId) },
+                        enabled = !state.busy,
+                        shape = SideRadius
+                    ) { Text("Recusar") }
+                }
+            }
+        }
+    }
+    Spacer(Modifier.height(20.dp))
+    SectionTitle("Pedidos enviados")
+    SettingsPanel {
+        if (state.pair.outgoing.isEmpty()) {
+            EmptyHint("Nada pendente.")
+        } else {
+            state.pair.outgoing.forEachIndexed { i, offer ->
+                if (i > 0) PanelDivider()
+                Text(
+                    "Aguardando aceite · ${offer.fromDeviceName.ifBlank { "peer" }} · ${fmt(offer.at)}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = kde.foreground,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SyncManual(state: SyncUiState) {
+    val kde = LocalKdeColors.current
+    SectionTitle("Linkar manualmente")
+    Text(
+        "Cole o token do outro Atena Sync (mesmo valor nos dois aparelhos).",
+        style = MaterialTheme.typography.bodyMedium,
+        color = kde.muted
+    )
+    Spacer(Modifier.height(14.dp))
+    SettingsPanel {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Token deste PC", style = MaterialTheme.typography.labelLarge, color = kde.muted)
+            Text(
+                state.setup.token.ifBlank { "—" },
+                fontFamily = FontFamily.Monospace,
+                style = MaterialTheme.typography.bodyMedium,
+                color = kde.foreground
+            )
+            FieldColors {
+                OutlinedTextField(
+                    value = state.manualToken,
+                    onValueChange = { state.manualToken = it },
+                    label = { Text("Token do outro dispositivo") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = SideRadius,
+                    colors = it
+                )
+            }
+            Button(
+                onClick = { state.applyManualToken() },
+                enabled = !state.busy && state.manualToken.trim().length >= 8,
+                shape = SideRadius
+            ) { Text("Aplicar token") }
+        }
+    }
+}
+
+@Composable
+private fun SyncTransports(state: SyncUiState) {
+    val kde = LocalKdeColors.current
+    SectionTitle("Transportes")
+    Text(
+        "Rede atual: ${humanNetwork(state.transports.network)}",
+        style = MaterialTheme.typography.bodyMedium,
+        color = kde.muted
+    )
+    Spacer(Modifier.height(12.dp))
+    SettingsPanel {
+        state.transports.transports.forEachIndexed { i, t ->
+            if (i > 0) PanelDivider()
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        humanTransport(t.id),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = kde.foreground
+                    )
+                    Text(
+                        transportDetail(t),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = kde.muted
+                    )
+                }
+                Switch(
+                    checked = t.enabled,
+                    onCheckedChange = { state.setTransport(t.id, it) },
+                    enabled = t.implemented && !state.busy,
+                    colors = SwitchDefaults.colors(
+                        checkedTrackColor = kde.accent,
+                        checkedThumbColor = Color.White,
+                        uncheckedTrackColor = kde.surfaceVariant,
+                        uncheckedThumbColor = kde.muted
+                    )
+                )
+            }
+        }
+    }
+    Spacer(Modifier.height(20.dp))
+    SectionTitle("Hub (fallback internet)")
+    SettingsPanel {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            FieldColors {
+                OutlinedTextField(
+                    value = state.hubUrlDraft,
+                    onValueChange = { state.hubUrlDraft = it },
+                    label = { Text("URL do hub") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = SideRadius,
+                    colors = it
+                )
+            }
+            FieldColors {
+                OutlinedTextField(
+                    value = state.hubTokenDraft,
+                    onValueChange = { state.hubTokenDraft = it },
+                    label = { Text("Token do hub") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = SideRadius,
+                    colors = it
+                )
+            }
+            Button(
+                onClick = { state.applyHub() },
+                enabled = !state.busy,
+                shape = SideRadius
+            ) { Text("Salvar hub") }
+        }
+    }
+}
+
+@Composable
+private fun AppsPane(state: SyncUiState) {
+    val kde = LocalKdeColors.current
+    when (state.appsTab) {
+        AppsTab.Connected -> {
+            SectionTitle("Apps conectados")
+            SettingsPanel {
+                if (state.status.apps.isEmpty() && state.instances.instances.isEmpty()) {
+                    EmptyHint("Nenhum app sincronizou ainda. Abra Jotter ou Agenda.")
+                } else {
+                    state.status.apps.forEachIndexed { i, app ->
+                        if (i > 0) PanelDivider()
+                        DeviceRow(
+                            title = "${app.deviceName.ifBlank { app.deviceId }} · ${app.stream}",
+                            subtitle = "${app.lastPushed}↑ ${app.lastPulled}↓ · ${fmt(app.lastSyncAt)}"
+                        )
+                    }
+                }
+            }
+            if (state.instances.instances.isNotEmpty()) {
+                Spacer(Modifier.height(20.dp))
+                SectionTitle("Instâncias registradas")
+                SettingsPanel {
+                    state.instances.instances.forEachIndexed { i, inst ->
+                        if (i > 0) PanelDivider()
+                        DeviceRow(
+                            title = inst.name.ifBlank { inst.instanceId },
+                            subtitle = "markers: ${inst.markers.joinToString().ifBlank { "—" }} · ${inst.deviceId.take(8)}"
+                        )
+                    }
+                }
+            }
+        }
+        AppsTab.Streams -> {
+            SectionTitle("Streams")
+            SettingsPanel {
+                state.status.streams.forEachIndexed { i, stream ->
+                    if (i > 0) PanelDivider()
+                    val via = when {
+                        stream.lastVia.isBlank() -> "—"
+                        stream.lastTarget.isBlank() -> stream.lastVia
+                        else -> "${stream.lastVia} → ${stream.lastTarget}"
+                    }
+                    DeviceRow(
+                        title = stream.id,
+                        subtitle = buildString {
+                            append(if (stream.lastSyncAt > 0) fmt(stream.lastSyncAt) else "ainda não")
+                            append(" · ")
+                            append(if (stream.lastOk) "ok" else "erro")
+                            append(" · ")
+                            append(via)
+                        }
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Text(
+                "Réplicas · notes ${state.status.replicas.notes} · events ${state.status.replicas.events} · timers ${state.status.replicas.timers}",
+                style = MaterialTheme.typography.bodySmall,
+                color = kde.muted
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsPanel(content: @Composable () -> Unit) {
+    val kde = LocalKdeColors.current
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(PanelRadius)
+            .background(kde.surface)
+            .border(1.dp, kde.outline, PanelRadius)
+    ) { content() }
+}
+
+@Composable
+private fun PanelDivider() {
+    HorizontalDivider(
+        color = LocalKdeColors.current.outline,
+        thickness = 1.dp,
+        modifier = Modifier.padding(horizontal = 16.dp)
+    )
+}
+
+@Composable
+private fun EmptyHint(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.bodyMedium,
+        color = LocalKdeColors.current.muted,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 18.dp)
+    )
+}
+
+@Composable
+private fun SectionTitle(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.headlineSmall,
+        color = LocalKdeColors.current.foreground,
+        modifier = Modifier.padding(bottom = 10.dp)
+    )
+}
+
+@Composable
+private fun DeviceRow(title: String, subtitle: String) {
+    val kde = LocalKdeColors.current
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Text(title, style = MaterialTheme.typography.titleMedium, color = kde.foreground)
+        Spacer(Modifier.height(2.dp))
+        Text(subtitle, style = MaterialTheme.typography.bodySmall, color = kde.muted)
+    }
+}
+
+@Composable
+private fun FieldColors(content: @Composable (androidx.compose.material3.TextFieldColors) -> Unit) {
+    val kde = LocalKdeColors.current
+    content(
+        OutlinedTextFieldDefaults.colors(
+            focusedTextColor = kde.foreground,
+            unfocusedTextColor = kde.foreground,
+            focusedBorderColor = kde.accent,
+            unfocusedBorderColor = kde.outline,
+            focusedLabelColor = kde.accent,
+            unfocusedLabelColor = kde.muted,
+            cursorColor = kde.accent,
+            focusedContainerColor = Color.Transparent,
+            unfocusedContainerColor = Color.Transparent
+        )
+    )
+}
+
+private fun pairedSubtitle(host: String, port: Int, state: SyncUiState): String {
+    if (host.isNotBlank()) return "Linkado · $host:$port"
+    val viaHub = state.status.preferredLink?.startsWith("hub") == true ||
+        state.status.hubConfigured
+    return if (viaHub) {
+        "Linkado · sync via hub (LAN bloqueada nesta Wi‑Fi)"
+    } else {
+        "Linkado · offline na LAN (mesma Wi‑Fi necessária)"
+    }
+}
+
+private fun humanTransport(id: String): String = when (id) {
+    "lan" -> "LAN (Wi‑Fi local)"
+    "hub_wifi" -> "Hub via Wi‑Fi"
+    "hub_cellular" -> "Hub via celular"
+    "wifi_direct" -> "Wi‑Fi Direct"
+    "bluetooth" -> "Bluetooth"
+    else -> id
+}
+
+private fun transportDetail(t: TransportDto): String = when {
+    !t.implemented -> "Ainda não disponível"
+    !t.available -> humanReason(t.reason)
+    else -> "Disponível"
+}
+
+private fun humanReason(reason: String): String = when (reason) {
+    "no_peers" -> "Nenhum peer na rede"
+    "hub_not_configured" -> "Hub não configurado"
+    "wrong_network" -> "Rede incompatível"
+    else -> reason.ifBlank { "Indisponível" }
+}
+
+private fun humanNetwork(raw: String): String = when (raw) {
+    "wifi_or_ethernet", "wifi", "ethernet" -> "Wi‑Fi / Ethernet"
+    "cellular" -> "Celular"
+    "unknown" -> "Desconhecida"
+    else -> raw
+}
+
+private fun fmt(epochMs: Long): String {
+    if (epochMs <= 0L) return "—"
+    return SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(epochMs))
+}
