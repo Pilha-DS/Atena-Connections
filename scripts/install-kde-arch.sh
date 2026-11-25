@@ -281,16 +281,21 @@ install_logseq() {
     ok "app, lançador e entrada de menu instalados"
 }
 
-# A pasta do @Search pode ter sido renomeada (fork versionado ao lado do
-# upstream); procura por qualquer 'search*' que tenha o instalador.
+# O @Search é o fork do Vicinae e hoje vive no submódulo vicinae/. A busca por
+# 'search*' fica como fallback para clones antigos, de antes do rename.
 detect_search_dir() {
     local candidate
-    for candidate in "$REPO_ROOT/search" "$REPO_ROOT"/*; do
+    for candidate in "$REPO_ROOT/vicinae" "$REPO_ROOT/search" "$REPO_ROOT"/*; do
         [[ -d "$candidate" ]] || continue
-        [[ "${candidate##*/}" == search* ]] || continue
-        [[ -x "$candidate/scripts/install.sh" ]] || continue
-        printf '%s\n' "$candidate"
-        return 0
+        case "${candidate##*/}" in
+            vicinae|search*) ;;
+            *) continue ;;
+        esac
+        [[ -f "$candidate/CMakeLists.txt" ]] || continue
+        if [[ -x "$candidate/scripts/build-and-install.sh" ]] || [[ -x "$candidate/scripts/install.sh" ]]; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
     done
     return 1
 }
@@ -298,7 +303,11 @@ detect_search_dir() {
 install_search() {
     step "@Search (launcher)"
     if ! SEARCH_DIR="$(detect_search_dir)"; then
-        fail "não achei a pasta do @Search (search/ ou similar) neste repo"
+        if [[ -d "$REPO_ROOT/vicinae" && ! -f "$REPO_ROOT/vicinae/CMakeLists.txt" ]]; then
+            fail "o submódulo vicinae/ está vazio: rode 'git submodule update --init vicinae'"
+        else
+            fail "não achei a pasta do @Search (vicinae/) neste repo"
+        fi
         return 0
     fi
     note "projeto: ${SEARCH_DIR#"$REPO_ROOT"/}"
@@ -588,6 +597,8 @@ check() {
 
     if SEARCH_DIR="$(detect_search_dir)"; then
         ok "@Search: ${SEARCH_DIR#"$REPO_ROOT"/}"
+    elif [[ -d "$REPO_ROOT/vicinae" ]]; then
+        warn "@Search: submódulo vicinae/ vazio (rode 'git submodule update --init vicinae')"
     else
         warn "@Search: pasta não encontrada (será pulado)"
     fi

@@ -11,9 +11,17 @@ qualquer um deles sem tocar nos outros.
 | [`docs/`](docs) | **Docs** | Biblioteca de documentos sobre a árvore real de arquivos — busca no nome e no conteúdo (OCR), etiquetas hierárquicas, recentes, favoritos e pastas (inclusive as vazias), importar arquivos do PC para o `init`, criar pastas e subpastas pela janela, pasta sugerida por IA (Ollama local ou DeepSeek; o movimento só acontece com confirmação) e a caixa de entrada `init/`, sempre criada e recriada, onde a IA sugere pasta e etiqueta e cria só o que você confirmar | Kotlin, Compose Desktop, Room |
 | [`atena-sync/`](atena-sync) | **Atena Sync** | Daemon local: ranking de conexões, sync LAN (mDNS) e fallback para o hub; apps falam em `127.0.0.1:18765` | Kotlin, Ktor, SQLite |
 | [`atena-hub/`](atena-hub) | **Atena Hub** | Fallback de internet: sync das notas + armazenamento universal + admin (`/admin`) | Kotlin, Ktor, SQLite, Docker |
-| [`vicinae/`](vicinae) | **@Search** | Launcher de desktop (fork do [Vicinae](https://vicinae.com)) | C++23, Qt 6, QML |
+| [`vicinae/`](vicinae) | **@Search** | Launcher de desktop (fork do [Vicinae](https://vicinae.com)), versionado em repositório próprio como **submódulo** | C++23, Qt 6, QML |
 | [`logseq/`](logseq/README.atena.md) | **Logseq (Atena)** | Base do app de gerenciamento de projetos (fork do [Logseq](https://github.com/logseq/logseq) DB 2.x), com build próprio | ClojureScript, Electron, Node 24 |
 | [`kde/`](kde) | **Atena KDE** | Ajustes versionados do Plasma/Dolphin (esquema de cores AtenaDark) e janela de configurações instalável | Bash, config do KDE, C++/Qt 6 |
+
+O `vicinae/` é o único **submódulo**: o código do fork vive em
+[`Pilha-DS/vicinae-rust`](https://github.com/Pilha-DS/vicinae-rust) e este repo
+guarda só o commit apontado. Depois de clonar, baixe o conteúdo com:
+
+```bash
+git submodule update --init vicinae
+```
 
 Os apps são **local-first**. O ponto preferencial de sync é o **Atena Sync**
 (LAN entre aparelhos); o **Atena Hub** fica como fallback de internet. Outras
@@ -29,7 +37,7 @@ jotter/
 docs/                       # biblioteca de documentos (Gradle próprio)
 atena-sync/                 # daemon local LAN + fallback hub
 atena-hub/                  # hub de internet (Gradle + Docker)
-vicinae/                    # fork do Vicinae, build CMake/Ninja
+vicinae/                    # submódulo: fork do Vicinae (@Search), CMake/Ninja
 logseq/                     # fork do Logseq (DB 2.x), build ClojureScript + Electron
 kde/                        # configs do Plasma/Dolphin + janela de configurações
 scripts/                    # instalador Linux e assinatura dos APKs
@@ -48,7 +56,7 @@ LICENSE                     # GNU GPL v3.0
 | `atena-sync/android` | JDK 17+, Android SDK API 35 |
 | `docs` | JDK 21, KDE Plasma 6 (só para o tema seguir a paleta); `kdialog` é opcional e dá o seletor de arquivos nativo do KDE |
 | `server` | JDK 21 **ou** Docker + Docker Compose |
-| `search` | Qt 6, CMake, Ninja, `wayland-protocols`, C++23 (o fork é compilado do código) |
+| `vicinae` (submódulo) | Qt 6, CMake, Ninja, `wayland-protocols`, C++23 (o fork é compilado do código) |
 | `logseq` | Node 24 (não 26), JDK 21, Clojure CLI, pnpm; a toolchain isolada é instalada por `logseq/scripts/toolchain.sh` |
 | `kde` | Bash (configs do KDE); Qt 6 + KF6 + CMake/Ninja para a janela de configurações |
 
@@ -76,7 +84,7 @@ toolchain e libs Qt do `@Search`, `qt6-tools`…), garante `~/.local/bin` no PAT
 da sessão gráfica, chama o `install.sh` de cada projeto, **registra os widgets sem
 colocar nada no painel** e verifica o resultado artefato por artefato.
 
-O `@Search` é compilado do nosso fork (`search*/scripts/build-and-install.sh`),
+O `@Search` é compilado do nosso fork (`vicinae/scripts/build-and-install.sh`),
 não baixado do release oficial — senão as mudanças do fork nunca chegariam na
 máquina instalada.
 
@@ -133,8 +141,8 @@ cd atena-sync && ./install.sh
 # hub (fallback internet)
 cd atena-hub && docker compose up -d --build
 
-# launcher
-cd search && make release
+# launcher (submódulo)
+cd vicinae && make release
 
 # logseq — desktop Linux (build longo na primeira vez)
 cd logseq && ./scripts/install.sh
@@ -191,7 +199,8 @@ espaços em Kotlin/QML, 2 em JSON/YAML).
 Distribuído sob a **GNU General Public License v3.0** — veja [LICENSE](LICENSE).
 
 Atena Notes é um fork do [Jotter](https://github.com/OpenAppsLabs/Jotter), © Open
-Apps Labs; o @Search é um fork do [Vicinae](https://github.com/vicinaehq/vicinae);
+Apps Labs; o @Search é um fork do [Vicinae](https://github.com/vicinaehq/vicinae)
+(submódulo em [`Pilha-DS/vicinae-rust`](https://github.com/Pilha-DS/vicinae-rust));
 a Agenda é um fork do [Fossify Calendar](https://github.com/FossifyOrg/Calendar), ©
 FossifyOrg. Mantenha os créditos e a mesma licença ao usar, modificar ou
 redistribuir.

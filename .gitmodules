@@ -1,0 +1,3 @@
+[submodule "vicinae"]
+	path = vicinae
+	url = git@github.com:Pilha-DS/vicinae-rust.git

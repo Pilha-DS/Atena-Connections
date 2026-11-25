@@ -31,10 +31,9 @@ release/
 *.db-wal
 jotter-server.zip
 
-# ---- Search: fork do Vicinae versionado aqui ----
-# O CI do upstream (releases, AppImage, nix) dispararia a cada push nosso e não
-# é usado por nós: os arquivos ficam no disco, mas não entram no repo.
-search/.github/workflows/
+# ---- Search: fork do Vicinae ----
+# O @Search é um submódulo (vicinae/, repo Pilha-DS/vicinae-rust): o conteúdo e
+# o CI dele vivem lá, não entram neste repo.
 
 # ---- Agenda: fork do Fossify Calendar versionado aqui ----
 # Mesma regra do search/: o código do upstream fica intacto no disco, mas o CI
