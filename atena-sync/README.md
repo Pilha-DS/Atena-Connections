@@ -524,6 +524,11 @@ Dois caminhos cobrem isso:
 Android 10+ só deixa o app em primeiro plano ler o clipboard; não existe leitura
 em segundo plano, nem com serviço em primeiro plano.
 
+Arquivo recebido no celular é aplicado no clipboard (para colar) e também
+exportado para `Download/atena-recebidos/` via MediaStore, com deduplicação por
+nome+tamanho. Em Android 8/9, sem `WRITE_EXTERNAL_STORAGE`, a cópia extra fica
+em `Android/data/com.openappslabs.sync/files/Download/atena-recebidos/`.
+
 ### Teste LAN com o PC
 
 1. PC e celular na **mesma Wi‑Fi**.

@@ -21,9 +21,12 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.FileProvider
@@ -45,6 +48,9 @@ class AndroidClipboardApplier(
     private val context: Context,
     private val blobs: BlobStore
 ) : ClipboardApplier {
+
+    /** `name:size` of files already exported, so reapplying does not duplicate. */
+    private val exportedFiles = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     override fun applyRemote(item: ClipboardItemDto): Boolean {
         if (item.skipped) return false
@@ -75,12 +81,64 @@ class AndroidClipboardApplier(
         return true
     }
 
-    /** Cache copy keeps the original blob addressable by the GC. */
+    /**
+     * Cache copy keeps the original blob addressable by the GC and is what the
+     * clipboard points at (FileProvider). A second copy lands in
+     * `Downloads/atena-recebidos` so the operator can attach or open it later;
+     * MediaStore is used on API 29+, app-specific storage below that.
+     */
     private fun stage(source: java.nio.file.Path, name: String): java.io.File {
         val dir = java.io.File(context.cacheDir, "atena-clip").apply { mkdirs() }
         val target = java.io.File(dir, name.ifBlank { "atena-clipboard" })
         Files.copy(source, target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        runCatching { exportToDownloads(target, target.name) }
+            .onFailure { Log.w(TAG, "could not export ${target.name} to Downloads: ${it.message}") }
         return target
+    }
+
+    private fun exportToDownloads(file: java.io.File, name: String) {
+        // Two applies of the same item race each other: the first row is still
+        // IS_PENDING and invisible to the query below, so remember it here too.
+        val key = "$name:${file.length()}"
+        if (!exportedFiles.add(key)) return
+        val result = runCatching { writeToDownloads(file, name) }
+        if (result.isFailure) exportedFiles.remove(key)
+        result.getOrThrow()
+    }
+
+    private fun writeToDownloads(file: java.io.File, name: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = context.contentResolver
+            // Reapplying the same item (e.g. after a restart) must not create "(1)" copies.
+            resolver.query(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.Downloads.SIZE),
+                "${MediaStore.Downloads.DISPLAY_NAME}=? AND ${MediaStore.Downloads.SIZE}=?",
+                arrayOf(name, file.length().toString()),
+                null
+            )?.use { if (it.moveToFirst()) return }
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, name)
+                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/atena-recebidos")
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw java.io.IOException("MediaStore refused $name")
+            resolver.openOutputStream(uri)?.use { output ->
+                file.inputStream().use { it.copyTo(output) }
+            } ?: throw java.io.IOException("MediaStore gave no stream for $name")
+            resolver.update(
+                uri,
+                ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) },
+                null,
+                null
+            )
+            return
+        }
+        val downloads = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            ?: return
+        val dir = java.io.File(downloads, "atena-recebidos").apply { mkdirs() }
+        Files.copy(file.toPath(), java.io.File(dir, name).toPath(), StandardCopyOption.REPLACE_EXISTING)
     }
 
     private fun notify(item: ClipboardItemDto) {
