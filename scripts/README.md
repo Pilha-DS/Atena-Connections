@@ -215,7 +215,7 @@ são tocados, mas o serviço fica indisponível por alguns segundos.
 
 ## `android-release.sh`
 
-Builda os APKs Android de release dos dois apps — Notas (`notes/Android`) e
+Builda os APKs Android de release dos dois apps — Notas (`jotter/Android`) e
 Calendário (`agenda/android`) — **sempre assinados com a mesma chave**, e
 verifica a assinatura depois de cada build.
 
@@ -247,7 +247,7 @@ Padrão: `~/.config/atena/android-keys` (sobrescreva com `ATENA_ANDROID_KEYS`).
 
 Nada disso é versionado: `.gitignore` já cobre `*.jks`, `*.keystore` e
 `local.properties`. O script escreve os arquivos que o Gradle espera
-(`notes/Android/local.properties` e `agenda/android/keystore.properties`)
+(`jotter/Android/local.properties` e `agenda/android/keystore.properties`)
 apontando para o cofre, então um `./gradlew assembleRelease` avulso também
 assina certo.
 
@@ -303,6 +303,6 @@ Quando a mudança for uma release de verdade, rode com `--bump`; o script
 incrementa o contador **antes** do build e avisa o valor novo.
 
 O `--bump` altera código-fonte de propósito e de forma explícita:
-`notes/Android/app/build.gradle.kts` (`versionCode`) e
+`jotter/Android/app/build.gradle.kts` (`versionCode`) e
 `agenda/android/gradle.properties` (`VERSION_CODE`). Commite essa mudança
 separada do resto, seguindo a regra de um assunto por commit.

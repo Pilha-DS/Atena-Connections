@@ -24,7 +24,7 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 VAULT="${ATENA_ANDROID_KEYS:-$HOME/.config/atena/android-keys}"
 OUT_DIR="${ATENA_APK_OUT:-$HOME/Downloads/atena-apks}"
 
-NOTES_DIR="$REPO_ROOT/notes/Android"
+NOTES_DIR="$REPO_ROOT/jotter/Android"
 CALENDAR_DIR="$REPO_ROOT/agenda/android"
 CREDENTIALS="$VAULT/credentials.env"
 
