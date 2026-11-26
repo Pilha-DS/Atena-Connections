@@ -230,8 +230,13 @@ class ClipboardWatcher(
     private fun publishCaptured(bytes: ByteArray, types: List<String>, originalName: String) {
         if (clipboard.isPaused()) return
         val lower = types.map { it.lowercase() }
+        val text = String(bytes, Charsets.UTF_8)
+        // `wl-paste --watch` hands over the preferred MIME, which for a file
+        // copy from Dolphin is the plain-text path even when the clipboard also
+        // offers text/uri-list. The payload itself tells us it is a file list.
+        val fileCopy = lower.any { it == "text/uri-list" } || looksLikeFileList(text)
         val kind = when {
-            lower.any { it == "text/uri-list" } -> ClipboardService.KIND_FILES
+            fileCopy -> ClipboardService.KIND_FILES
             lower.any { it.startsWith("image/") } && !lower.any { it.startsWith("text/plain") } ->
                 ClipboardService.KIND_IMAGE
             else -> ClipboardService.KIND_TEXT
@@ -242,31 +247,42 @@ class ClipboardWatcher(
             else -> lower.firstOrNull { it.startsWith("text/") } ?: "text/plain"
         }
 
-        val tooBig = bytes.size.toLong() > config.clipboardMaxBytes
-        val item = when {
-            kind == ClipboardService.KIND_TEXT ->
-                ClipboardItemDto(kind = kind, text = String(bytes, Charsets.UTF_8), mimeType = mime)
-            tooBig ->
-                ClipboardItemDto(
-                    kind = kind,
-                    fileName = originalName.ifBlank { guessName(mime) },
-                    mimeType = mime,
-                    sizeBytes = bytes.size.toLong(),
-                    skipped = true
-                )
-            else -> {
-                val id = blobs.put(bytes).getOrElse {
-                    log.warn("could not store clipboard blob: {}", it.message)
-                    return
-                }
-                ClipboardItemDto(
-                    kind = kind,
-                    blobId = id,
-                    fileName = originalName.ifBlank { guessName(mime) },
-                    mimeType = mime,
-                    sizeBytes = bytes.size.toLong()
-                )
+        if (kind == ClipboardService.KIND_TEXT) {
+            remember(hash(bytes))
+            val item = ClipboardItemDto(kind = kind, text = text, mimeType = mime)
+            val response = clipboard.publish(item)
+            if (response.stored) onLocalItem(response.item)
+            return
+        }
+
+        // The uri-list only carries paths: what has to travel is the file.
+        val source = if (kind == ClipboardService.KIND_FILES) firstFile(text) else null
+        val payload = source?.let { path -> runCatching { Files.readAllBytes(path) }.getOrNull() } ?: bytes
+        val name = source?.fileName?.toString()?.takeIf { it.isNotBlank() }
+            ?: originalName.ifBlank { guessName(mime) }
+        val payloadMime = source?.let { probeMime(it) } ?: mime
+        val tooBig = payload.size.toLong() > config.clipboardMaxBytes
+
+        val item = if (tooBig) {
+            ClipboardItemDto(
+                kind = kind,
+                fileName = name,
+                mimeType = payloadMime,
+                sizeBytes = payload.size.toLong(),
+                skipped = true
+            )
+        } else {
+            val id = blobs.put(payload).getOrElse {
+                log.warn("could not store clipboard blob: {}", it.message)
+                return
             }
+            ClipboardItemDto(
+                kind = kind,
+                blobId = id,
+                fileName = name,
+                mimeType = payloadMime,
+                sizeBytes = payload.size.toLong()
+            )
         }
         remember(hash(bytes))
         val response = clipboard.publish(item)
@@ -332,12 +348,26 @@ class ClipboardWatcher(
     private fun originalName(bin: Path, types: List<String>): String {
         if (types.none { it.equals("text/uri-list", ignoreCase = true) }) return ""
         val text = runCatching { Files.readString(bin) }.getOrNull().orEmpty()
-        val first = text.lineSequence().map { it.trim() }.firstOrNull { it.isNotBlank() } ?: return ""
-        return runCatching {
-            val uri = java.net.URI(first)
-            Paths.get(uri).fileName?.toString().orEmpty()
-        }.getOrDefault("")
+        return firstFile(text)?.fileName?.toString().orEmpty()
     }
+
+    /** True when the whole payload is a list of local file URIs. */
+    private fun looksLikeFileList(text: String): Boolean {
+        val lines = text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        if (lines.isEmpty() || lines.size > MAX_FILE_LINES) return false
+        return lines.all { it.startsWith("file://") }
+    }
+
+    /** First readable local file named by a uri-list payload. */
+    private fun firstFile(text: String): Path? = text.lineSequence()
+        .map { it.trim() }
+        .filter { it.startsWith("file://") }
+        .mapNotNull { runCatching { Paths.get(java.net.URI(it)) }.getOrNull() }
+        .firstOrNull { Files.isRegularFile(it) && Files.isReadable(it) }
+
+    private fun probeMime(path: Path): String =
+        runCatching { Files.probeContentType(path) }.getOrNull().orEmpty()
+            .ifBlank { "application/octet-stream" }
 
     private fun guessName(mime: String): String {
         val extension = when {
@@ -370,5 +400,8 @@ class ClipboardWatcher(
     companion object {
         /** A same-machine echo arrives within milliseconds; 10s is generous. */
         const val SUPPRESS_MS = 10_000L
+
+        /** Above this a "file list" is text that happens to mention paths. */
+        private const val MAX_FILE_LINES = 50
     }
 }

@@ -504,6 +504,20 @@ Com o app em `allowlist` de bateria, o Android também o mantém fora do Doze.
 Se o serviço sumir do log, abra o app uma vez: ele religa e o `BootReceiver`
 volta a disparar.
 
+### Copiar arquivo (o teclado não abre)
+
+Gerenciador de arquivos não abre campo de texto, então o IME nunca vê a cópia.
+Dois caminhos cobrem isso:
+
+| Onde | Como |
+| --- | --- |
+| PC → celular | copiar o arquivo (Dolphin etc.) já transfere o **arquivo**, não o caminho: o watcher vê o `text/uri-list`, lê o arquivo do disco e manda por blob |
+| celular → PC | copie o arquivo e **abra o Atena Sync**: ao voltar ao primeiro plano o app lê o clipboard (URI incluído) e envia; a aba **Clipboard** tem o botão **Enviar clipboard agora** |
+| celular → PC (arquivo específico) | **Compartilhar** no gerenciador/galeria → **Atena Sync** |
+
+Android 10+ só deixa o app em primeiro plano ler o clipboard; não existe leitura
+em segundo plano, nem com serviço em primeiro plano.
+
 ### Teste LAN com o PC
 
 1. PC e celular na **mesma Wi‑Fi**.

@@ -56,6 +56,8 @@ class MainActivity : Activity() {
     private var refreshInFlight = false
     /** Last SSID suggested in this session, used by "Esquecer". */
     private var lastApSsid: String = ""
+    /** Clipboard timestamp already sent, so onResume does not repeat it. */
+    private var lastClipboardStamp: Long = 0L
     private val requestNearby = 4201
 
     private lateinit var masterBar: LinearLayout
@@ -255,14 +257,115 @@ class MainActivity : Activity() {
         )
     }
 
-    private fun publishShared(server: AndroidServer, item: ClipboardItemDto) {
+    private fun publishShared(server: AndroidServer, item: ClipboardItemDto, notify: Boolean = true) {
         val response = server.clipboard()?.publish(item) ?: return
         if (response.stored) {
             server.clipboardSync()?.publishToPeers(response.item)
-            toast("Enviado para o PC")
-        } else {
+            if (notify) toast("Enviado para o PC")
+        } else if (notify) {
             toast("Nada novo para enviar")
         }
+    }
+
+    /**
+     * Copies whatever is on the system clipboard right now to the PC.
+     *
+     * Android 10+ only lets the foreground app read the clipboard, and the IME
+     * bridge only runs when a text field opens — which never happens when the
+     * user copies a FILE in a file manager. This activity is in the foreground
+     * in exactly that case, so it reads the clip (text, image or file URI) and
+     * publishes it.
+     */
+    private fun sendLocalClipboard(notify: Boolean) {
+        uiScope.launch(Dispatchers.IO) { runCatching { readClipboardAndPublish(notify) } }
+    }
+
+    private fun readClipboardAndPublish(notify: Boolean) {
+        val server = SyncApp.serverOrNull() ?: return
+        val clipboard = server.clipboard() ?: return
+        if (clipboard.isPaused()) {
+            if (notify) toastLater("Clipboard pausado")
+            return
+        }
+        val manager = getSystemService(CLIPBOARD_SERVICE) as? android.content.ClipboardManager ?: return
+        val clip = runCatching { manager.primaryClip }.getOrNull() ?: return
+        if (clip.itemCount == 0) return
+        val description = clip.description
+        // Resuming the activity must not re-send the same clip (or re-read a
+        // large file) on every onResume; the timestamp changes on each copy.
+        val stamp = description?.timestamp ?: 0L
+        if (stamp != 0L && stamp == lastClipboardStamp) return
+        lastClipboardStamp = stamp
+
+        val uri = clip.getItemAt(0)?.uri
+        val mime = description?.takeIf { it.mimeTypeCount > 0 }?.getMimeType(0).orEmpty()
+            .ifBlank { uri?.let { contentResolver.getType(it) }.orEmpty() }
+        if (uri != null && !mime.startsWith("text/")) {
+            sendClipboardUri(server, clipboard, uri, mime, notify)
+            return
+        }
+        val text = clip.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+        if (text.isEmpty()) return
+        publishShared(
+            server,
+            ClipboardItemDto(kind = ClipboardService.KIND_TEXT, text = text, mimeType = "text/plain"),
+            notify
+        )
+    }
+
+    private fun sendClipboardUri(
+        server: AndroidServer,
+        clipboard: ClipboardService,
+        uri: android.net.Uri,
+        mime: String,
+        notify: Boolean
+    ) {
+        val type = mime.ifBlank { "application/octet-stream" }
+        val kind = if (type.startsWith("image/")) ClipboardService.KIND_IMAGE else ClipboardService.KIND_FILES
+        val name = queryFileName(uri) ?: "atena-clipboard"
+        val maxBytes = clipboard.stats().maxBytes
+        val bytes = runCatching {
+            contentResolver.openInputStream(uri)?.use { stream -> stream.readBytes() }
+        }.getOrNull()
+        if (bytes == null) {
+            if (notify) toastLater("Sem acesso ao arquivo copiado")
+            return
+        }
+        if (bytes.size.toLong() > maxBytes) {
+            publishShared(
+                server,
+                ClipboardItemDto(
+                    kind = kind,
+                    fileName = name,
+                    mimeType = type,
+                    sizeBytes = bytes.size.toLong(),
+                    skipped = true
+                ),
+                notify
+            )
+            return
+        }
+        val blobId = server.blobs()?.put(bytes)?.getOrNull()
+        if (blobId == null) {
+            if (notify) toastLater("Falha ao guardar o arquivo")
+            return
+        }
+        publishShared(
+            server,
+            ClipboardItemDto(
+                kind = kind,
+                blobId = blobId,
+                fileName = name,
+                mimeType = type,
+                sizeBytes = bytes.size.toLong()
+            ),
+            notify
+        )
+    }
+
+    /** Toast from a worker thread. */
+    private fun toastLater(message: String) {
+        handler.post { toast(message) }
     }
 
     private fun queryFileName(uri: android.net.Uri): String? = runCatching {
@@ -330,6 +433,9 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         handler.post(refresh)
+        // File managers never open a text field, so the IME bridge cannot see a
+        // copied file. Being in the foreground is what allows this read.
+        handler.post { sendLocalClipboard(false) }
     }
 
     override fun onPause() {
@@ -1056,16 +1162,16 @@ class MainActivity : Activity() {
         )
         clearBar.addView(spacerH(8))
         clearBar.addView(
-            primaryButton("Compartilhar do celular") {
-                val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                }
-                runCatching {
-                    startActivity(android.content.Intent.createChooser(send, "Enviar para o Atena"))
-                }
-            }
+            primaryButton("Enviar clipboard agora") { sendLocalClipboard(true) }
         )
         control.addView(clearBar)
+        control.addView(thinDivider())
+        val shareBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(14), dp(0), dp(14), dp(12))
+        }
+        shareBar.addView(muted("Arquivo copiado? O app envia ao abrir esta tela."))
+        control.addView(shareBar)
         contentBox.addView(control)
 
         contentBox.addView(spacer(16))
