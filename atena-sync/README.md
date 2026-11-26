@@ -58,6 +58,7 @@ Compartilhar a área de transferência entre PC e celular, nos dois sentidos.
 | --- | --- | --- |
 | PC → celular | o daemon observa o clipboard local e envia; o app aplica | `wl-clipboard` (Wayland) ou `xclip` (X11) |
 | celular → PC | o teclado **Atena** (fork do HeliBoard) lê o clipboard com o teclado em uso e publica | app do teclado |
+| print no celular | o app observa `Pictures/Screenshots` e envia cada print novo | permissão de mídia no app |
 
 O Android 10+ bloqueia leitura de clipboard em segundo plano para apps
 comuns; o **IME em uso** é isento. Por isso a leitura no celular acontece no
@@ -84,6 +85,23 @@ sync. Sem `~/Downloads`, o arquivo fica em `<data_dir>/clipboard-out/`.
 
 O daemon **não inicia** o clipboard sem display (`WAYLAND_DISPLAY`/`DISPLAY`
 vazio): servidor headless continua subindo normalmente.
+
+### Print do celular
+
+Print não passa pelo clipboard: o arquivo vai para `Pictures/Screenshots` do
+MediaStore. O app do celular observa essa pasta e envia cada print novo como
+`kind = image`, então ele chega ao PC já no clipboard (`image/png`), pronto
+para colar.
+
+| Item | Detalhe |
+| --- | --- |
+| Permissão | `READ_MEDIA_IMAGES` (Android 13+) ou `READ_EXTERNAL_STORAGE` (até 12); pedida ao abrir o app |
+| Acesso limitado | se você escolher "fotos selecionadas", prints novos não aparecem para o app |
+| Último print visto | guardado em `SharedPreferences`; reiniciar o app não reenvia o histórico |
+| App fechado | o print é enviado na próxima abertura (o id guardado é retomado) |
+
+Sem a permissão o recurso fica desligado em silêncio — o resto do sync segue
+normal.
 
 **Senhas.** Não há como detectar de forma confiável um gerenciador de senhas.
 O painel **Clipboard** da GUI tem um botão de pausa global — pause antes de

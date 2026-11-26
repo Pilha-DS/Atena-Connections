@@ -59,6 +59,7 @@ class MainActivity : Activity() {
     /** Clipboard timestamp already sent, so onResume does not repeat it. */
     private var lastClipboardStamp: Long = 0L
     private val requestNearby = 4201
+    private val requestMedia = 4202
 
     private lateinit var masterBar: LinearLayout
     private lateinit var submenuBar: LinearLayout
@@ -187,6 +188,7 @@ class MainActivity : Activity() {
                 (statusDot.background as? GradientDrawable)?.setColor(color(R.color.danger))
             }
 
+        ensureMediaPermission()
         handleJoinLink(intent)
         handleShare(intent)
     }
@@ -420,6 +422,10 @@ class MainActivity : Activity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == requestMedia) {
+            SyncApp.serverOrNull()?.onPermissionsChanged()
+            return
+        }
         if (requestCode == requestNearby &&
             grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
         ) {
@@ -430,9 +436,28 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * Screenshots land in MediaStore, never in the clipboard, so the watcher
+     * needs media read access; without it the feature stays silently off.
+     */
+    private fun ensureMediaPermission() {
+        val permission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            android.Manifest.permission.READ_MEDIA_IMAGES
+        } else {
+            android.Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        if (checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) {
+            SyncApp.serverOrNull()?.onPermissionsChanged()
+            return
+        }
+        requestPermissions(arrayOf(permission), requestMedia)
+    }
+
     override fun onResume() {
         super.onResume()
         handler.post(refresh)
+        // Granted from Settings while the app was away: the watcher can start now.
+        SyncApp.serverOrNull()?.onPermissionsChanged()
         // File managers never open a text field, so the IME bridge cannot see a
         // copied file. Being in the foreground is what allows this read.
         handler.post { sendLocalClipboard(false) }

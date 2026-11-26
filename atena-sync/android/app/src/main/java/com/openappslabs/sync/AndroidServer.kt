@@ -46,6 +46,7 @@ class AndroidServer(private val context: Context) : AutoCloseable {
     private var clipboardService: ClipboardService? = null
     private var clipboardSync: ClipboardSync? = null
     private var blobStore: BlobStore? = null
+    private var screenshots: ScreenshotWatcher? = null
 
     private var pairing: PairingService? = null
     private var instances: InstanceRegistry? = null
@@ -61,6 +62,11 @@ class AndroidServer(private val context: Context) : AutoCloseable {
     fun clipboard(): ClipboardService? = clipboardService
     fun clipboardSync(): ClipboardSync? = clipboardSync
     fun blobs(): BlobStore? = blobStore
+
+    /** Re-registers the screenshot watcher after the media permission is granted. */
+    fun onPermissionsChanged() {
+        screenshots?.register()
+    }
 
     fun statusSnapshot(): StatusResponse? {
         val db = database ?: return null
@@ -136,7 +142,7 @@ class AndroidServer(private val context: Context) : AutoCloseable {
         )
         clipboardService = clipboard
         val applier = AndroidClipboardApplier(context, blobs)
-        clipboardSync = ClipboardSync(
+        val sync = ClipboardSync(
             database = db,
             peers = peerReg,
             clipboard = clipboard,
@@ -145,6 +151,17 @@ class AndroidServer(private val context: Context) : AutoCloseable {
             config = config,
             scope = scope
         )
+        clipboardSync = sync
+        // Screenshots do not pass through the clipboard; MediaStore is the only
+        // place they appear, and only the media permission opens it.
+        screenshots = ScreenshotWatcher(
+            context = context,
+            clipboard = clipboard,
+            sync = sync,
+            blobs = blobs,
+            maxBytes = config.clipboardMaxBytes,
+            scope = scope
+        ).also { it.register() }
         val remoteInstances = RemoteInstanceClient(db, instances, scope)
         peerReg.listener = object : PeerListener {
             override fun onPeerConnected(peer: DiscoveredPeer) {
@@ -282,6 +299,7 @@ class AndroidServer(private val context: Context) : AutoCloseable {
     }
 
     override fun close() {
+        screenshots?.close()
         orchestrator?.stop()
         nsd?.close()
         lanPresence?.close()
