@@ -133,13 +133,57 @@ data class ReplicaCounts(
 )
 
 @Serializable
+data class DirectionDto(
+    val ok: Boolean = false,
+    val latencyMs: Long? = null,
+    val bytes: Long = 0L,
+    val items: Long = 0L,
+    val failures: Int = 0,
+    val lastAt: Long = 0L,
+    val bytesPerSec: Double = 0.0
+)
+
+@Serializable
+data class DirectionsDto(
+    val outbound: DirectionDto = DirectionDto(),
+    val inbound: DirectionDto = DirectionDto()
+)
+
+@Serializable
 data class LinkDto(
     val id: String = "",
     val kind: String = "",
     val available: Boolean = false,
     val latencyMs: Long? = null,
     val label: String = "",
-    val score: Double = 0.0
+    val score: Double = 0.0,
+    val peerDeviceId: String? = null,
+    val directions: DirectionsDto? = null
+)
+
+@Serializable
+data class ApInfoResponse(
+    val implemented: Boolean = false,
+    val active: Boolean = false,
+    val ssid: String = "",
+    val psk: String = "",
+    val hidden: Boolean = true,
+    val host: String = "",
+    val port: Int = 0,
+    val channel: Int = 0,
+    val reason: String = "",
+    val link: String = ""
+)
+
+@Serializable
+data class ApStatusResponse(
+    val implemented: Boolean = false,
+    val active: Boolean = false,
+    val ssid: String = "",
+    val channel: Int = 0,
+    val interfaceName: String = "",
+    val host: String = "",
+    val reason: String = ""
 )
 
 @Serializable

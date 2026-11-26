@@ -34,6 +34,8 @@ class AndroidServer(private val context: Context) : AutoCloseable {
     private var database: Database? = null
     private var orchestrator: SyncOrchestrator? = null
     private var remote: RemoteSyncClient? = null
+    private var peerProbe: PeerProbe? = null
+    private var apPeers: ApPeerProbe? = null
     private var connections: ConnectionManager? = null
     private var nsd: NsdDiscovery? = null
     private var loopback: EmbeddedServer<*, *>? = null
@@ -148,6 +150,11 @@ class AndroidServer(private val context: Context) : AutoCloseable {
         }
         val client = RemoteSyncClient()
         remote = client
+        val peerProbe = PeerProbe(
+            deviceId = { db.deviceId() },
+            deviceName = { config.deviceName }
+        )
+        this.peerProbe = peerProbe
         val presence = LanPresence(
             database = db,
             peers = peerReg,
@@ -157,6 +164,14 @@ class AndroidServer(private val context: Context) : AutoCloseable {
             localHost = { lanIpv4HostAndroid(context) }
         )
         lanPresence = presence
+        val apPeers = ApPeerProbe(
+            peers = peerReg,
+            connections = conn,
+            lanPort = config.lanPort,
+            ownDeviceId = { db.deviceId() },
+            gateway = { defaultGatewayAndroid(context) }
+        )
+        this.apPeers = apPeers
         val orch = SyncOrchestrator(
             database = db,
             syncService = syncService,
@@ -168,7 +183,10 @@ class AndroidServer(private val context: Context) : AutoCloseable {
             deviceName = config.deviceName,
             scope = scope,
             networkKind = { NetworkDetector.current() },
-            lanPresence = presence
+            lanPresence = presence,
+            lanPort = config.lanPort,
+            localHost = { lanIpv4HostAndroid(context) },
+            apPeers = apPeers
         )
         orch.start()
         orchestrator = orch
@@ -198,6 +216,7 @@ class AndroidServer(private val context: Context) : AutoCloseable {
                 messaging = messaging,
                 events = events,
                 pairing = pairingService,
+                probe = peerProbe,
                 networkKind = { NetworkDetector.current() }
             )
         }.also { it.start(wait = false) }
@@ -215,6 +234,7 @@ class AndroidServer(private val context: Context) : AutoCloseable {
                 messaging = messaging,
                 events = events,
                 pairing = pairingService,
+                probe = peerProbe,
                 networkKind = { NetworkDetector.current() }
             )
         }.also { it.start(wait = false) }
@@ -227,6 +247,8 @@ class AndroidServer(private val context: Context) : AutoCloseable {
         orchestrator?.stop()
         nsd?.close()
         lanPresence?.close()
+        apPeers?.close()
+        peerProbe?.close()
         remote?.close()
         scope.cancel()
         runCatching { loopback?.stop(500, 1000) }
@@ -262,3 +284,22 @@ private fun lanIpv4HostFallback(): String? =
             ?.firstOrNull { !it.isLoopbackAddress && !it.isLinkLocalAddress }
             ?.hostAddress
     }.getOrNull()
+
+/**
+ * Default IPv4 gateway of the active network. On the PC's private AP the
+ * gateway *is* the PC, which is how the phone finds the daemon without mDNS
+ * crossing the host's NAT.
+ */
+internal fun defaultGatewayAndroid(context: Context): String? {
+    val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+        ?: return null
+    val network = cm.activeNetwork ?: return null
+    val props = cm.getLinkProperties(network) ?: return null
+    return props.routes
+        .asSequence()
+        .filter { it.isDefaultRoute }
+        .mapNotNull { it.gateway }
+        .filterIsInstance<java.net.Inet4Address>()
+        .firstOrNull { !it.isLoopbackAddress }
+        ?.hostAddress
+}

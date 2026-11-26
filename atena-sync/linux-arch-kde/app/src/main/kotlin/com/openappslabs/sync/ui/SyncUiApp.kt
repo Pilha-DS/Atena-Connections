@@ -272,6 +272,22 @@ private fun DashboardPane(state: SyncUiState) {
         )
         StatChip("Rede", humanNetwork(state.status.network), Modifier.weight(1f))
     }
+    val audited = state.status.links.firstOrNull { it.id == state.status.preferredLink }
+        ?: state.status.links.maxByOrNull { it.score }
+    if (audited?.directions != null) {
+        Spacer(Modifier.height(14.dp))
+        SettingsPanel {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Text(
+                    "Auditoria ida/volta · ${laneLabel(audited.kind)} · ${audited.label.ifBlank { audited.id }}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LocalKdeColors.current.muted
+                )
+                Spacer(Modifier.height(6.dp))
+                DirectionLine(audited.directions)
+            }
+        }
+    }
     Spacer(Modifier.height(22.dp))
     Text("Sincronizações", style = MaterialTheme.typography.titleLarge, color = kde.foreground)
     Text(
@@ -343,9 +359,14 @@ private fun SyncDevices(state: SyncUiState) {
         } else {
             state.pair.pairedDevices.forEachIndexed { i, peer ->
                 if (i > 0) PanelDivider()
+                val activeLink = state.status.links
+                    .filter { it.peerDeviceId == peer.deviceId }
+                    .maxByOrNull { it.score }
                 DeviceRow(
                     title = peer.deviceName.ifBlank { peer.deviceId },
-                    subtitle = pairedSubtitle(peer.host, peer.port, state)
+                    subtitle = pairedSubtitle(peer.host, peer.port, state),
+                    directions = activeLink?.directions,
+                    lane = activeLink?.let { laneLabel(it.kind) }.orEmpty()
                 )
             }
         }
@@ -385,6 +406,120 @@ private fun SyncDevices(state: SyncUiState) {
                         )
                     ) { Text("Linkar") }
                 }
+            }
+        }
+    }
+    Spacer(Modifier.height(20.dp))
+    PrivateApPanel(state)
+}
+
+/**
+ * Private AP: the host opens a hidden Wi‑Fi whose SSID/password come from the
+ * pairing token. The phone joins without typing anything (see the Android
+ * "Conectar sem senha" button).
+ */
+@Composable
+private fun PrivateApPanel(state: SyncUiState) {
+    val kde = LocalKdeColors.current
+    SectionTitle("Rede privada (SSID único, sem senha)")
+    SettingsPanel {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
+            Text(
+                "O daemon abre um Wi‑Fi oculto derivado do pareamento. " +
+                    "O celular entra sozinho, sem digitar senha.",
+                style = MaterialTheme.typography.bodySmall,
+                color = kde.muted
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (state.ap.active) "● ativo" else "○ parado",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (state.ap.active) Color(0xFF3DDC97) else kde.muted
+                )
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    "SSID ${state.ap.ssid.ifBlank { "—" }}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = kde.foreground
+                )
+                if (state.ap.channel > 0) {
+                    Spacer(Modifier.width(10.dp))
+                    Text("canal ${state.ap.channel}", style = MaterialTheme.typography.bodySmall, color = kde.muted)
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "PSK ${state.ap.psk.ifBlank { "—" }}",
+                style = MaterialTheme.typography.bodySmall,
+                color = kde.muted
+            )
+            if (state.ap.reason.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(state.ap.reason, style = MaterialTheme.typography.bodySmall, color = kde.negative)
+            }
+            if (state.ap.link.isNotBlank()) {
+                val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "Link de conexão (contém token — trate como senha)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = kde.muted
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    state.ap.link,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = kde.foreground
+                )
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    onClick = {
+                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(state.ap.link))
+                        state.notify("link copiado")
+                    },
+                    shape = SideRadius,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = kde.surface,
+                        contentColor = kde.foreground
+                    )
+                ) { Text("Copiar link") }
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(
+                    onClick = { state.startAp() },
+                    enabled = !state.busy && !state.ap.active,
+                    shape = SideRadius,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = kde.accent,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    )
+                ) { Text("Ligar AP") }
+                Button(
+                    onClick = { state.stopAp() },
+                    enabled = !state.busy && state.ap.active,
+                    shape = SideRadius,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = kde.surface,
+                        contentColor = kde.foreground
+                    )
+                ) { Text("Desligar") }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "No celular: Sync → Dispositivos → “Conectar sem senha”.",
+                style = MaterialTheme.typography.bodySmall,
+                color = kde.muted
+            )
+            if (!state.ap.implemented) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Precisa hostapd + dnsmasq e root: sudo atena-sync ap up --peer <id>",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = kde.negative
+                )
             }
         }
     }
@@ -674,13 +809,81 @@ private fun SectionTitle(text: String) {
 }
 
 @Composable
-private fun DeviceRow(title: String, subtitle: String) {
+private fun DeviceRow(
+    title: String,
+    subtitle: String,
+    directions: DirectionsDto? = null,
+    lane: String = ""
+) {
     val kde = LocalKdeColors.current
     Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
         Text(title, style = MaterialTheme.typography.titleMedium, color = kde.foreground)
         Spacer(Modifier.height(2.dp))
         Text(subtitle, style = MaterialTheme.typography.bodySmall, color = kde.muted)
+        if (directions != null) {
+            Spacer(Modifier.height(6.dp))
+            DirectionLine(directions, lane)
+        }
     }
+}
+
+/** `→ ok · 12 ms · 3 itens · 120 KB/s` / `← bloqueado` — the bidirectional audit. */
+@Composable
+private fun DirectionLine(directions: DirectionsDto, lane: String = "") {
+    val kde = LocalKdeColors.current
+    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        if (lane.isNotBlank()) {
+            Text(lane, style = MaterialTheme.typography.bodySmall, color = kde.muted)
+        }
+        DirectionChip("→", directions.outbound, okColor = Color(0xFF3DDC97), failColor = kde.negative, muted = kde.muted)
+        DirectionChip("←", directions.inbound, okColor = Color(0xFF3DDC97), failColor = kde.negative, muted = kde.muted)
+    }
+}
+
+@Composable
+private fun DirectionChip(
+    arrow: String,
+    dir: DirectionDto,
+    okColor: Color,
+    failColor: Color,
+    muted: Color
+) {
+    val text = buildString {
+        append(arrow)
+        append(' ')
+        append(if (dir.ok) "ok" else "sem retorno")
+        dir.latencyMs?.let { append(" · ${it} ms") }
+        if (dir.items > 0) append(" · ${dir.items} itens")
+        if (dir.bytesPerSec > 1) append(" · ${humanRate(dir.bytesPerSec)}")
+        if (!dir.ok && dir.failures > 0) append(" (${dir.failures} falhas)")
+    }
+    Text(
+        text,
+        style = MaterialTheme.typography.bodySmall,
+        color = when {
+            dir.ok -> okColor
+            dir.failures > 0 || dir.lastAt > 0 -> failColor
+            else -> muted
+        }
+    )
+}
+
+private fun humanBytes(bytes: Long): String = when {
+    bytes >= 1_048_576 -> String.format("%.1f MB", bytes / 1_048_576.0)
+    bytes >= 1024 -> String.format("%.1f KB", bytes / 1024.0)
+    else -> "$bytes B"
+}
+
+private fun humanRate(bytesPerSec: Double): String = when {
+    bytesPerSec >= 1_048_576 -> String.format("%.1f MB/s", bytesPerSec / 1_048_576.0)
+    bytesPerSec >= 1024 -> String.format("%.0f KB/s", bytesPerSec / 1024.0)
+    else -> String.format("%.0f B/s", bytesPerSec)
+}
+
+private fun laneLabel(kind: String): String = when (kind) {
+    "ap" -> "AP privado"
+    "lan" -> "LAN"
+    else -> kind
 }
 
 @Composable
@@ -713,7 +916,7 @@ private fun pairedSubtitle(host: String, port: Int, state: SyncUiState): String 
 }
 
 private fun humanTransport(id: String): String = when (id) {
-    "lan" -> "LAN (Wi‑Fi local)"
+    "lan" -> "LAN / AP local (PC)"
     "hub_wifi" -> "Hub via Wi‑Fi"
     "hub_cellular" -> "Hub via celular"
     "wifi_direct" -> "Wi‑Fi Direct"
@@ -721,8 +924,7 @@ private fun humanTransport(id: String): String = when (id) {
     else -> id
 }
 
-private fun transportDetail(t: TransportDto): String = when {
-    !t.implemented -> "Ainda não disponível"
+private fun transportDetail(t: TransportDto): String = when {    !t.implemented -> "Ainda não disponível"
     !t.available -> humanReason(t.reason)
     else -> "Disponível"
 }

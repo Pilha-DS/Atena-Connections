@@ -93,6 +93,29 @@ data class SetupResponse(
     val deviceName: String
 )
 
+/**
+ * One direction of a link, from the local daemon's point of view.
+ * [latencyMs] null means "never measured"; [ok] means the last attempt worked.
+ */
+@Serializable
+data class DirectionDto(
+    val ok: Boolean = false,
+    val latencyMs: Long? = null,
+    val bytes: Long = 0L,
+    val items: Long = 0L,
+    val failures: Int = 0,
+    val lastAt: Long = 0L,
+    /** Smoothed goodput for this direction, in bytes/s. */
+    val bytesPerSec: Double = 0.0
+)
+
+/** `outbound` = local → peer (id goes out); `inbound` = peer → local. */
+@Serializable
+data class DirectionsDto(
+    val outbound: DirectionDto = DirectionDto(),
+    val inbound: DirectionDto = DirectionDto()
+)
+
 @Serializable
 data class LinkDto(
     val id: String,
@@ -103,7 +126,53 @@ data class LinkDto(
     val cost: Int = 0,
     val batteryImpact: Int = 0,
     val label: String = "",
-    val score: Double = 0.0
+    val score: Double = 0.0,
+    val peerDeviceId: String? = null,
+    val directions: DirectionsDto? = null
+)
+
+/**
+ * Round-trip reachability check. The receiver is asked to call us back so both
+ * directions are proven, which a one-way ping cannot do behind asymmetric
+ * firewalls.
+ */
+@Serializable
+data class ProbeRequest(
+    val fromDeviceId: String = "",
+    val fromDeviceName: String = "",
+    val fromHost: String = "",
+    val fromPort: Int = 0,
+    val reverse: Boolean = true,
+    val at: Long = 0L
+)
+
+@Serializable
+data class ProbeResponse(
+    val ok: Boolean = true,
+    val deviceId: String = "",
+    val deviceName: String = "",
+    val serverTime: Long = 0L,
+    val reverseOk: Boolean = false,
+    val reverseLatencyMs: Long = 0L
+)
+
+/**
+ * Credentials for the daemon-hosted private AP. `psk` is derived from the
+ * pairing token, so the paired peer can join without typing it.
+ */
+@Serializable
+data class ApInfoResponse(
+    val implemented: Boolean = false,
+    val active: Boolean = false,
+    val ssid: String = "",
+    val psk: String = "",
+    val hidden: Boolean = true,
+    val host: String = "",
+    val port: Int = 0,
+    val channel: Int = 0,
+    val reason: String = "",
+    /** `atena-sync://join?...` with token + credentials — treat as a password. */
+    val link: String = ""
 )
 
 @Serializable

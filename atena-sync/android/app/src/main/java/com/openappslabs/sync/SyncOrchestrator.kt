@@ -24,6 +24,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import org.slf4j.LoggerFactory
 
 /**
@@ -42,12 +44,24 @@ class SyncOrchestrator(
     private val scope: CoroutineScope,
     private val activity: SyncActivity = SyncActivity(),
     private val networkKind: () -> NetworkKind = { NetworkDetector.current() },
-    private val lanPresence: LanPresence? = null
+    private val lanPresence: LanPresence? = null,
+    private val lanPort: Int = DEFAULT_LAN_PORT,
+    private val localHost: () -> String? = { null },
+    private val apPeers: ApPeerProbe? = null
 ) {
     fun activity(): SyncActivity = activity
     private val log = LoggerFactory.getLogger(SyncOrchestrator::class.java)
     private val mutex = Mutex()
     private var loopJob: Job? = null
+    private val auditJson = Json { encodeDefaults = true; explicitNulls = false }
+
+    /**
+     * Approximate wire size of a payload, used for the direction audit. Text
+     * streams are small; a future blob transport must measure bytes in the
+     * client instead of re-serialising here.
+     */
+    private inline fun <reified T> wireBytes(value: T): Long =
+        runCatching { auditJson.encodeToString(value).toByteArray(Charsets.UTF_8).size.toLong() }.getOrDefault(0L)
 
     fun start() {
         refreshHubLink()
@@ -55,6 +69,8 @@ class SyncOrchestrator(
             while (isActive) {
                 runCatching { lanPresence?.refresh() }
                     .onFailure { log.debug("lan presence refresh failed: {}", it.message) }
+                runCatching { apPeers?.refresh() }
+                    .onFailure { log.debug("AP peer refresh failed: {}", it.message) }
                 runCatching { converge() }
                     .onFailure { log.debug("periodic converge failed: {}", it.message) }
                 peers.prune(olderThanMs = 180_000L).forEach { peerId ->
@@ -71,12 +87,16 @@ class SyncOrchestrator(
     }
 
     fun refreshHubLink() {
-        connections.remove(ConnectionManager.HUB_WIFI_ID)
-        connections.remove(ConnectionManager.HUB_CELLULAR_ID)
         val url = database.hubUrl()
         val token = database.hubToken()
-        if (url.isNullOrBlank() || token.isNullOrBlank()) return
+        if (url.isNullOrBlank() || token.isNullOrBlank()) {
+            connections.remove(ConnectionManager.HUB_WIFI_ID)
+            connections.remove(ConnectionManager.HUB_CELLULAR_ID)
+            return
+        }
 
+        // Upsert (not remove+add) so the direction audit and measured
+        // throughput survive the periodic refresh.
         val network = networkKind()
         connections.upsert(
             LinkCandidate(
@@ -207,7 +227,7 @@ class SyncOrchestrator(
         for (link in connections.ranked(SyncOperation.JOTTER_TEXT)) {
             if (attempts++ >= MAX_ATTEMPTS_PER_TICK) break
             val ok = when (link.kind) {
-                LinkKind.LAN -> syncAllStreamsWithLan(link)
+                LinkKind.LAN, LinkKind.AP -> syncAllStreamsWithLocal(link)
                 LinkKind.HUB_WIFI, LinkKind.HUB_CELLULAR -> syncAllStreamsWithHub(link)
                 LinkKind.WIFI_DIRECT, LinkKind.BLUETOOTH -> false
             }
@@ -215,7 +235,8 @@ class SyncOrchestrator(
         }
     }
 
-    private suspend fun syncAllStreamsWithLan(link: LinkCandidate): Boolean {
+    private suspend fun syncAllStreamsWithLocal(link: LinkCandidate): Boolean {
+        val via = link.kind.name.lowercase()
         val peerId = link.peerDeviceId
         if (peerId == null) {
             connections.recordFailure(link.id)
@@ -226,31 +247,77 @@ class SyncOrchestrator(
             connections.recordFailure(link.id)
             return false
         }
+        // Probe both directions: outbound proves we reach the peer; the
+        // callback proves the peer reaches us (asymmetric firewalls).
         val token = database.authToken()
-        val reachable = lanPresence?.ping(peer.baseUrl(), token) ?: runCatching {
-            remote.ping(peer.baseUrl(), token)
-        }.getOrDefault(false)
-        if (!reachable) {
+        val selfHost = localHostFor(peer.host)
+        val probe = remote.probe(
+            baseUrl = peer.baseUrl(),
+            token = token,
+            fromHost = selfHost,
+            fromPort = lanPort
+        )
+        if (!probe.reachableOut) {
             connections.recordFailure(link.id)
-            log.debug("LAN probe failed for {} at {}", peer.deviceName, peer.baseUrl())
+            connections.recordOut(link.id, ok = false)
+            log.debug("{} probe failed for {} at {}", via, peer.deviceName, peer.baseUrl())
             return false
+        }
+        connections.recordOut(link.id, probe.latencyOutMs, 0, 0)
+        // Without our own LAN address, or on a peer that predates the probe
+        // route, inbound is "not measured" rather than "failed".
+        if (selfHost.isNotBlank() && !probe.legacyPeer) {
+            connections.recordIn(
+                link.id,
+                latencyMs = probe.latencyInMs.takeIf { it > 0 },
+                ok = probe.reachableIn
+            )
+            if (!probe.reachableIn) {
+                log.debug("peer {} cannot reach us back (inbound blocked)", peer.deviceName)
+            }
         }
         return try {
             syncJotterLan(link, peer)
             syncAgendaLan(link, peer)
             runCatching { syncAgendaTimersLan(link, peer) }
                 .onFailure { log.debug("LAN agenda-timers skipped: {}", it.message) }
-            lanPresence?.remember(peer.deviceId, peer.host, peer.port, peer.deviceName)
-            activity.recordRemote(SyncStreams.JOTTER, "lan", peer.deviceName, ok = true)
-            activity.recordRemote(SyncStreams.AGENDA, "lan", peer.deviceName, ok = true)
-            activity.recordRemote(SyncStreams.AGENDA_TIMERS, "lan", peer.deviceName, ok = true)
+            // AP endpoints are re-discovered by ApPeerProbe; storing them as
+            // LAN would create a duplicate lane for the same address.
+            if (link.kind == LinkKind.LAN) {
+                lanPresence?.remember(peer.deviceId, peer.host, peer.port, peer.deviceName)
+            }
+            activity.recordRemote(SyncStreams.JOTTER, via, peer.deviceName, ok = true)
+            activity.recordRemote(SyncStreams.AGENDA, via, peer.deviceName, ok = true)
+            activity.recordRemote(SyncStreams.AGENDA_TIMERS, via, peer.deviceName, ok = true)
             true
         } catch (error: Exception) {
             connections.recordFailure(link.id)
-            activity.recordRemote(SyncStreams.JOTTER, "lan", peer.deviceName, ok = false)
-            log.warn("LAN sync with {} failed: {}", peer.deviceName, error.message)
+            activity.recordRemote(SyncStreams.JOTTER, via, peer.deviceName, ok = false)
+            log.warn("{} sync with {} failed: {}", via, peer.deviceName, error.message)
             false
         }
+    }
+
+    /**
+     * Local address to advertise to this peer. On a private AP link the
+     * reachable address is the one on the AP subnet (10.42.0.x), not the
+     * router-facing Wi‑Fi address.
+     */
+    private fun localHostFor(peerHost: String): String {
+        if (!peerHost.startsWith("${ApManager.DEFAULT_SUBNET}.")) {
+            return localHost().orEmpty()
+        }
+        val prefix = peerHost.substringBeforeLast('.') + "."
+        val onAp = runCatching {
+            java.net.NetworkInterface.getNetworkInterfaces()?.toList()
+                ?.asSequence()
+                ?.filter { it.isUp && !it.isLoopback }
+                ?.flatMap { it.inetAddresses.toList().asSequence() }
+                ?.filterIsInstance<java.net.Inet4Address>()
+                ?.firstOrNull { it.hostAddress?.startsWith(prefix) == true }
+                ?.hostAddress
+        }.getOrNull()
+        return onAp ?: localHost().orEmpty()
     }
 
     private suspend fun syncJotterLan(link: LinkCandidate, peer: DiscoveredPeer) {
@@ -277,6 +344,18 @@ class SyncOrchestrator(
         applyJotterPull(response)
         peers.touchLatency(peerId, latencyMs)
         connections.recordSuccess(link.id, latencyMs)
+        connections.recordOut(
+            link.id,
+            latencyMs = latencyMs,
+            bytes = wireBytes(outgoing),
+            items = (outgoing.notes.size + outgoing.deletions.size).toLong()
+        )
+        connections.recordIn(
+            link.id,
+            latencyMs = latencyMs,
+            bytes = wireBytes(response),
+            items = (response.notes.size + response.deletions.size).toLong()
+        )
     }
 
     private suspend fun syncAgendaLan(link: LinkCandidate, peer: DiscoveredPeer) {
@@ -301,6 +380,18 @@ class SyncOrchestrator(
         database.setPeerCursors(peerId, pullCursor = response.cursor, pushCursor = pushUpTo, stream = SyncStreams.AGENDA)
         applyAgendaPull(response)
         connections.recordSuccess(link.id, latencyMs)
+        connections.recordOut(
+            link.id,
+            latencyMs = latencyMs,
+            bytes = wireBytes(outgoing),
+            items = (outgoing.events.size + outgoing.deletions.size).toLong()
+        )
+        connections.recordIn(
+            link.id,
+            latencyMs = latencyMs,
+            bytes = wireBytes(response),
+            items = (response.events.size + response.deletions.size).toLong()
+        )
     }
 
     private suspend fun syncAgendaTimersLan(link: LinkCandidate, peer: DiscoveredPeer) {
@@ -330,6 +421,18 @@ class SyncOrchestrator(
         )
         applyAgendaTimersPull(response)
         connections.recordSuccess(link.id, latencyMs)
+        connections.recordOut(
+            link.id,
+            latencyMs = latencyMs,
+            bytes = wireBytes(outgoing),
+            items = (outgoing.timers.size + outgoing.deletions.size).toLong()
+        )
+        connections.recordIn(
+            link.id,
+            latencyMs = latencyMs,
+            bytes = wireBytes(response),
+            items = (response.timers.size + response.deletions.size).toLong()
+        )
     }
 
     private suspend fun syncAllStreamsWithHub(link: LinkCandidate): Boolean {
@@ -376,6 +479,18 @@ class SyncOrchestrator(
         database.setHubPushCursor(SyncStreams.JOTTER, pushUpTo)
         applyJotterPull(response)
         connections.recordSuccess(link.id, latencyMs)
+        connections.recordOut(
+            link.id,
+            latencyMs = latencyMs,
+            bytes = wireBytes(outgoing),
+            items = (outgoing.notes.size + outgoing.deletions.size).toLong()
+        )
+        connections.recordIn(
+            link.id,
+            latencyMs = latencyMs,
+            bytes = wireBytes(response),
+            items = (response.notes.size + response.deletions.size).toLong()
+        )
     }
 
     private suspend fun syncAgendaHub(link: LinkCandidate, url: String, token: String) {
@@ -397,6 +512,18 @@ class SyncOrchestrator(
         database.setHubPushCursor(SyncStreams.AGENDA, pushUpTo)
         applyAgendaPull(response)
         connections.recordSuccess(link.id, latencyMs)
+        connections.recordOut(
+            link.id,
+            latencyMs = latencyMs,
+            bytes = wireBytes(outgoing),
+            items = (outgoing.events.size + outgoing.deletions.size).toLong()
+        )
+        connections.recordIn(
+            link.id,
+            latencyMs = latencyMs,
+            bytes = wireBytes(response),
+            items = (response.events.size + response.deletions.size).toLong()
+        )
     }
 
     private suspend fun syncAgendaTimersHub(link: LinkCandidate, url: String, token: String) {
@@ -418,6 +545,18 @@ class SyncOrchestrator(
         database.setHubPushCursor(SyncStreams.AGENDA_TIMERS, pushUpTo)
         applyAgendaTimersPull(response)
         connections.recordSuccess(link.id, latencyMs)
+        connections.recordOut(
+            link.id,
+            latencyMs = latencyMs,
+            bytes = wireBytes(outgoing),
+            items = (outgoing.timers.size + outgoing.deletions.size).toLong()
+        )
+        connections.recordIn(
+            link.id,
+            latencyMs = latencyMs,
+            bytes = wireBytes(response),
+            items = (response.timers.size + response.deletions.size).toLong()
+        )
     }
 
     private fun applyJotterPull(response: SyncResponse) {

@@ -70,6 +70,63 @@ class RemoteSyncClient {
         }.getOrDefault(false)
     }
 
+    /**
+     * Two-way reachability: asks the peer to call us back so both directions
+     * are exercised. Falls back to a one-way ping on older peers that do not
+     * know `/v1/peer/probe` (inbound then stays unknown).
+     */
+    suspend fun probe(
+        baseUrl: String,
+        token: String,
+        fromHost: String,
+        fromPort: Int,
+        timeoutMs: Long = 2_000
+    ): ProbeResult {
+        val started = System.nanoTime()
+        val result = runCatching {
+            val response = http.post("${baseUrl.trimEnd('/')}/v1/peer/probe") {
+                timeout { requestTimeoutMillis = timeoutMs }
+                if (token.isNotBlank()) {
+                    header(HttpHeaders.Authorization, "Bearer $token")
+                }
+                contentType(ContentType.Application.Json)
+                setBody(
+                    ProbeRequest(
+                        fromDeviceId = "",
+                        fromHost = fromHost,
+                        fromPort = fromPort,
+                        reverse = true,
+                        at = System.currentTimeMillis()
+                    )
+                )
+            }
+            val latencyOut = (System.nanoTime() - started) / 1_000_000L
+            if (response.status.value in 200..299) {
+                val body = response.body<ProbeResponse>()
+                ProbeResult(
+                    reachableOut = true,
+                    reachableIn = body.reverseOk,
+                    latencyOutMs = latencyOut,
+                    latencyInMs = body.reverseLatencyMs.takeIf { it > 0 } ?: 0L
+                )
+            } else if (response.status.value == 404 || response.status.value == 405) {
+                ProbeResult(reachableOut = true, reachableIn = false, latencyOutMs = latencyOut, legacyPeer = true)
+            } else {
+                ProbeResult()
+            }
+        }.getOrElse {
+            log.debug("probe {} failed: {}", baseUrl, it.message)
+            ProbeResult()
+        }
+        if (!result.reachableOut) {
+            // Old peers may block the new route; a ping still proves outbound.
+            val ok = ping(baseUrl, token)
+            val latency = (System.nanoTime() - started) / 1_000_000L
+            return ProbeResult(reachableOut = ok, reachableIn = false, latencyOutMs = latency, legacyPeer = ok)
+        }
+        return result
+    }
+
     suspend fun sync(
         baseUrl: String,
         token: String,
@@ -164,3 +221,15 @@ class RemoteSyncClient {
 }
 
 class RemoteSyncException(message: String) : Exception(message)
+
+/**
+ * Outcome of a two-way probe. [legacyPeer] means the peer answered an older
+ * route, so the inbound direction could not be proven.
+ */
+data class ProbeResult(
+    val reachableOut: Boolean = false,
+    val reachableIn: Boolean = false,
+    val latencyOutMs: Long = 0L,
+    val latencyInMs: Long = 0L,
+    val legacyPeer: Boolean = false
+)

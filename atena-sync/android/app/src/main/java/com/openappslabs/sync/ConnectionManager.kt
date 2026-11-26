@@ -21,7 +21,10 @@ import kotlin.math.min
 import kotlin.math.pow
 
 enum class LinkKind {
+    /** Peer reachable over the shared router/Wi‑Fi network. */
     LAN,
+    /** Peer reachable over the daemon-hosted private AP (10.42.0.x). */
+    AP,
     WIFI_DIRECT,
     BLUETOOTH,
     HUB_WIFI,
@@ -33,6 +36,76 @@ enum class SyncOperation {
     JOTTER_TEXT,
     /** Heavy media — never uses cellular hub paths. */
     HEAVY
+}
+
+/**
+ * Traffic counters for one direction of a link. Kept immutable so the map can
+ * be swapped atomically under `ConcurrentHashMap.compute`.
+ */
+data class DirectionStats(
+    val bytes: Long = 0L,
+    val items: Long = 0L,
+    val latencyMs: Long? = null,
+    val lastOkAt: Long = 0L,
+    val lastFailAt: Long = 0L,
+    val failures: Int = 0,
+    /** Smoothed transfer rate (bytes/s) measured from consecutive hops. */
+    val bytesPerSec: Double = 0.0,
+    /** Timestamp of the last measurement, used to derive the next rate. */
+    val sampledAt: Long = 0L
+) {
+    /** The most recent attempt for this direction succeeded. */
+    val ok: Boolean get() = lastOkAt > 0L && lastOkAt >= lastFailAt
+
+    fun toDto(): DirectionDto = DirectionDto(
+        ok = ok,
+        latencyMs = latencyMs,
+        bytes = bytes,
+        items = items,
+        failures = failures,
+        lastAt = maxOf(lastOkAt, lastFailAt),
+        bytesPerSec = bytesPerSec
+    )
+
+    /**
+     * Adds traffic and updates the rate. A single huge payload after an idle
+     * period would look absurd, so samples older than [RATE_WINDOW_MS] are
+     * discarded and the new rate starts from scratch.
+     */
+    fun plusTraffic(
+        bytesDelta: Long,
+        itemsDelta: Long,
+        latencyMs: Long?,
+        nowMs: Long
+    ): DirectionStats {
+        val elapsed = nowMs - sampledAt
+        val instant = if (bytesDelta > 0 && elapsed in 1..RATE_WINDOW_MS) {
+            bytesDelta * 1_000.0 / elapsed
+        } else {
+            0.0
+        }
+        val smoothed = when {
+            instant <= 0.0 -> bytesPerSec
+            bytesPerSec <= 0.0 -> instant
+            else -> bytesPerSec * RATE_DECAY + instant * (1.0 - RATE_DECAY)
+        }
+        return copy(
+            bytes = this.bytes + bytesDelta,
+            items = this.items + itemsDelta,
+            latencyMs = latencyMs ?: this.latencyMs,
+            lastOkAt = nowMs,
+            failures = this.failures,
+            bytesPerSec = smoothed,
+            sampledAt = nowMs
+        )
+    }
+
+    private companion object {
+        /** Gaps longer than this are treated as "new measurement". */
+        const val RATE_WINDOW_MS = 30_000L
+        /** Weight of the previous estimate; 0.65 keeps the value stable. */
+        const val RATE_DECAY = 0.65
+    }
 }
 
 data class LinkCandidate(
@@ -49,7 +122,11 @@ data class LinkCandidate(
     val label: String = "",
     val peerHost: String? = null,
     val peerPort: Int? = null,
-    val peerDeviceId: String? = null
+    val peerDeviceId: String? = null,
+    /** local → peer */
+    val outbound: DirectionStats = DirectionStats(),
+    /** peer → local */
+    val inbound: DirectionStats = DirectionStats()
 ) {
     val stability: Double
         get() {
@@ -62,6 +139,7 @@ data class LinkCandidate(
     val tier: Int
         get() = when (kind) {
             LinkKind.LAN -> 0
+            LinkKind.AP -> 0
             LinkKind.WIFI_DIRECT -> 1
             LinkKind.BLUETOOTH -> 2
             LinkKind.HUB_WIFI -> 3
@@ -72,17 +150,39 @@ data class LinkCandidate(
     val cost: Int
         get() = when (kind) {
             LinkKind.LAN -> 0
+            LinkKind.AP -> 0
             LinkKind.WIFI_DIRECT -> 1
             LinkKind.BLUETOOTH -> 2
             LinkKind.HUB_WIFI -> 8
             LinkKind.HUB_CELLULAR -> 100
         }
 
+    /**
+     * Observed goodput for the link, in bytes/s. The slower direction limits
+     * the path, so we take the minimum when both were measured. Choosing on
+     * this at runtime is what decides LAN vs private AP per device.
+     */
+    val throughputBytesPerSec: Double
+        get() {
+            val out = outbound.bytesPerSec
+            val inbound = inbound.bytesPerSec
+            return when {
+                out > 0 && inbound > 0 -> minOf(out, inbound)
+                else -> maxOf(out, inbound)
+            }
+        }
+
+    /** Both directions confirmed working (or inbound not measured yet). */
+    val bidirectional: Boolean
+        get() = outbound.ok && (inbound.ok || inbound.sampledAt == 0L)
+
     fun score(): Double? {
         if (!available) return null
         val latencyScore = latencyMs?.let { 1_000.0 / (1_000.0 + it) } ?: 0.5
         val batteryPenalty = batteryImpact / 100.0
-        return (100.0 - cost * 10.0) + latencyScore * 20.0 + stability * 10.0 - batteryPenalty
+        // 1 MB/s ≈ 8 points, capped so a fast hub cannot beat a local link.
+        val rateScore = (throughputBytesPerSec / 131_072.0).coerceAtMost(20.0)
+        return (100.0 - cost * 10.0) + latencyScore * 20.0 + stability * 10.0 - batteryPenalty + rateScore
     }
 
     fun toDto(): LinkDto = LinkDto(
@@ -94,7 +194,12 @@ data class LinkCandidate(
         cost = cost,
         batteryImpact = batteryImpact,
         label = label,
-        score = score() ?: -1.0
+        score = score() ?: -1.0,
+        peerDeviceId = peerDeviceId,
+        directions = DirectionsDto(
+            outbound = outbound.toDto(),
+            inbound = inbound.toDto()
+        )
     )
 }
 
@@ -120,7 +225,9 @@ class ConnectionManager(
                 failCount = existing.failCount,
                 consecutiveFailures = existing.consecutiveFailures,
                 nextProbeAt = existing.nextProbeAt,
-                latencyMs = link.latencyMs ?: existing.latencyMs
+                latencyMs = link.latencyMs ?: existing.latencyMs,
+                outbound = existing.outbound,
+                inbound = existing.inbound
             )
         }
     }
@@ -159,10 +266,57 @@ class ConnectionManager(
         }
     }
 
+    /**
+     * Records traffic and the outcome for one direction. Called after every
+     * remote hop so the UI can show `→` and `←` per link/transport.
+     */
+    fun recordOut(
+        id: String,
+        latencyMs: Long? = null,
+        bytes: Long = 0L,
+        items: Long = 0L,
+        ok: Boolean = true,
+        nowMs: Long = System.currentTimeMillis()
+    ) = recordDirection(id, outbound = true, latencyMs, bytes, items, ok, nowMs)
+
+    fun recordIn(
+        id: String,
+        latencyMs: Long? = null,
+        bytes: Long = 0L,
+        items: Long = 0L,
+        ok: Boolean = true,
+        nowMs: Long = System.currentTimeMillis()
+    ) = recordDirection(id, outbound = false, latencyMs, bytes, items, ok, nowMs)
+
+    private fun recordDirection(
+        id: String,
+        outbound: Boolean,
+        latencyMs: Long?,
+        bytes: Long,
+        items: Long,
+        ok: Boolean,
+        nowMs: Long
+    ) {
+        links.computeIfPresent(id) { _, current ->
+            val prev = if (outbound) current.outbound else current.inbound
+            val next = if (ok) {
+                prev.plusTraffic(bytes, items, latencyMs, nowMs)
+            } else {
+                prev.copy(lastFailAt = nowMs, failures = prev.failures + 1)
+            }
+            if (outbound) current.copy(outbound = next) else current.copy(inbound = next)
+        }
+    }
+
     fun all(): List<LinkCandidate> = links.values.sortedWith(ladderComparator())
 
     /**
      * Enabled + available + past backoff, ordered for failover in one tick.
+     *
+     * LAN and the private AP share tier 0, so within the same tier the ladder
+     * prefers the link with the best *measured* goodput
+     * ([LinkCandidate.throughputBytesPerSec]) — that is the runtime decision
+     * between "shared router Wi‑Fi" and "PC-hosted AP" for each device.
      */
     fun ranked(operation: SyncOperation, nowMs: Long = System.currentTimeMillis()): List<LinkCandidate> {
         return links.values.mapNotNull { link ->
@@ -179,13 +333,15 @@ class ConnectionManager(
 
     fun preferredId(operation: SyncOperation): String? = bestFor(operation)?.id
 
-    private fun allowed(operation: SyncOperation, kind: LinkKind): Boolean = when (operation) {
-        SyncOperation.HEAVY -> kind != LinkKind.HUB_CELLULAR
-        SyncOperation.JOTTER_TEXT -> true
+    private fun allowed(operation: SyncOperation, kind: LinkKind): Boolean = when (kind) {
+        // Heavy media never rides cellular; LAN/AP/local radios are fine.
+        LinkKind.HUB_CELLULAR -> operation == SyncOperation.JOTTER_TEXT
+        else -> true
     }
 
     private fun ladderComparator(): Comparator<LinkCandidate> =
         compareBy<LinkCandidate> { it.tier }
+            .thenByDescending { it.throughputBytesPerSec }
             .thenBy { it.latencyMs ?: Long.MAX_VALUE / 4 }
             .thenByDescending { it.stability }
 
@@ -195,6 +351,7 @@ class ConnectionManager(
         private const val HUB_BACKOFF_CAP_MS = 30_000L
 
         fun lanId(peerDeviceId: String) = "lan:$peerDeviceId"
+        fun apId(peerDeviceId: String) = "ap:$peerDeviceId"
         const val HUB_WIFI_ID = "hub_wifi"
         const val HUB_CELLULAR_ID = "hub_cellular"
 

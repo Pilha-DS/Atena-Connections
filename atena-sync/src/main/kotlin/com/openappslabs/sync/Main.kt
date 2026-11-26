@@ -25,7 +25,16 @@ import kotlinx.coroutines.cancel
 import org.slf4j.LoggerFactory
 import kotlin.concurrent.thread
 
-fun main() {
+fun main(args: Array<String>) {
+    // Read by packaging (PKGBUILD check) and by `atena-sync --version`.
+    if (args.any { it == "--version" || it == "-V" }) {
+        println("${BuildInfo.NAME} ${BuildInfo.VERSION}")
+        return
+    }
+    if (args.firstOrNull()?.equals("ap", ignoreCase = true) == true) {
+        runApCommand(args.drop(1))
+        return
+    }
     val log = LoggerFactory.getLogger("AtenaSync")
     val config = Config.fromEnv()
     ensureDir(config.dataDir)
@@ -53,6 +62,19 @@ fun main() {
     val instances = InstanceRegistry(database, events)
     val messaging = MessagingService(database, instances, events, connections, peers)
     val remote = RemoteSyncClient()
+    val peerProbe = PeerProbe(
+        deviceId = { database.deviceId() },
+        deviceName = { config.deviceName }
+    )
+    val apManager = ApManager(config.dataDir)
+    val apPeers = ApPeerProbe(
+        peers = peers,
+        connections = connections,
+        lanPort = config.lanPort,
+        ownDeviceId = { database.deviceId() },
+        gateway = { defaultGatewayIpv4() },
+        leaseFile = runCatching { apManager.leaseFile }.getOrNull()
+    )
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val pairing = PairingService(
         database = database,
@@ -112,7 +134,10 @@ fun main() {
         remote = remote,
         deviceName = config.deviceName,
         scope = scope,
-        lanPresence = lanPresence
+        lanPresence = lanPresence,
+        lanPort = config.lanPort,
+        localHost = { lanIpv4Host() },
+        apPeers = apPeers
     )
     orchestrator.start()
 
@@ -143,7 +168,9 @@ fun main() {
             instances = instances,
             messaging = messaging,
             events = events,
-            pairing = pairing
+            pairing = pairing,
+            probe = peerProbe,
+            apManager = apManager
         )
     }
 
@@ -159,7 +186,9 @@ fun main() {
             instances = instances,
             messaging = messaging,
             events = events,
-            pairing = pairing
+            pairing = pairing,
+            probe = peerProbe,
+            apManager = apManager
         )
     }
 
@@ -168,6 +197,8 @@ fun main() {
         orchestrator.stop()
         mdns?.close()
         lanPresence.close()
+        apPeers.close()
+        peerProbe.close()
         remote.close()
         scope.cancel()
         runCatching { loopback.stop(1_000, 2_000) }
@@ -202,11 +233,91 @@ fun main() {
     Thread.currentThread().join()
 }
 
+/**
+ * `atena-sync ap up|down|status|show [--peer <deviceId>] [--channel N]`
+ *
+ * Derives the AP SSID/PSK from the pairing token, brings up a concurrent AP
+ * on the current radio and routes/NATs traffic through the station.
+ */
+private fun runApCommand(args: List<String>) {
+    val config = Config.fromEnv()
+    ensureDir(config.dataDir)
+    val database = Database(config.databaseFile)
+    database.init(config.tokenOverride, config.deviceIdOverride)
+    val manager = ApManager(config.dataDir)
+    val sub = args.firstOrNull()?.lowercase() ?: "status"
+
+    fun creds(peerId: String): ApCredentials =
+        ApIdentity.derive(database.authToken(), database.deviceId(), peerId)
+
+    when (sub) {
+        "up" -> {
+            val peerId = option(args, "--peer").orEmpty()
+            val channel = option(args, "--channel")?.toIntOrNull()
+            val resolved = creds(peerId)
+            val status = manager.up(resolved, channel)
+            if (!status.active) {
+                System.err.println("AP não subiu: ${status.reason}")
+                kotlin.system.exitProcess(1)
+            }
+            println("AP ativo")
+            println("  ssid    : ${resolved.ssid}")
+            println("  psk     : ${resolved.psk}  (WPA3/SAE, derivado do token)")
+            println("  canal   : ${status.channel}")
+            println("  gateway : ${status.host}")
+            println("  oculto  : ${resolved.hidden}")
+            if (peerId.isBlank()) {
+                println("  dica    : use --peer <deviceId> para gerar o SSID do par")
+            }
+        }
+        "down" -> {
+            val status = manager.down()
+            println(if (status.active) "AP ainda ativo" else "AP parado")
+        }
+        "show" -> {
+            val resolved = creds(option(args, "--peer").orEmpty())
+            println("ssid=${resolved.ssid}")
+            println("psk=${resolved.psk}")
+            println("hidden=${resolved.hidden}")
+        }
+        "status" -> {
+            val status = manager.status()
+            println(
+                "implemented=${status.implemented} active=${status.active} " +
+                    "ssid=${status.ssid} canal=${status.channel} host=${status.host} ${status.reason}"
+            )
+        }
+        else -> {
+            println("uso: atena-sync ap <up|down|status|show> [--peer <deviceId>] [--channel N]")
+            kotlin.system.exitProcess(2)
+        }
+    }
+}
+
+private fun option(args: List<String>, name: String): String? {
+    val index = args.indexOf(name)
+    return if (index >= 0) args.getOrNull(index + 1) else null
+}
+
+/**
+ * Default IPv4 gateway, used to find the host of a private AP: when this
+ * machine is a *client* of the PC's AP, the gateway is the PC itself.
+ */
+internal fun defaultGatewayIpv4(): String? =
+    runCatching {
+        val process = ProcessBuilder("ip", "route", "show", "default").start()
+        val out = process.inputStream.bufferedReader().readText()
+        process.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)
+        Regex("""default\s+via\s+(\d+\.\d+\.\d+\.\d+)""")
+            .find(out)
+            ?.groupValues?.getOrNull(1)
+    }.getOrNull()
+
 /** Prefer real Wi‑Fi/Ethernet IPv4; skip docker/libvirt bridges and loopback. */
 internal fun lanIpv4Host(): String? =
     runCatching {
         val virtual = Regex(
-            """^(docker\d*|br-.+|veth.+|virbr\d*|tun\d*|tap\d*|wg\d*|zt.+)$""",
+            """^(docker\d*|br-.+|veth.+|virbr\d*|tun\d*|tap\d*|wg\d*|zt.+|atena-ap)$""",
             RegexOption.IGNORE_CASE
         )
         java.net.NetworkInterface.getNetworkInterfaces()?.toList()

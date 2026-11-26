@@ -35,7 +35,8 @@ class TransportPolicy {
     }
 
     fun isEnabled(kind: LinkKind): Boolean = when (kind) {
-        LinkKind.LAN -> enabled[ID_LAN] == true
+        // The private AP is a local lane too; it follows the same toggle.
+        LinkKind.LAN, LinkKind.AP -> enabled[ID_LAN] == true
         LinkKind.HUB_WIFI -> enabled[ID_HUB_WIFI] == true
         LinkKind.HUB_CELLULAR -> enabled[ID_HUB_CELLULAR] == true
         LinkKind.WIFI_DIRECT -> enabled[ID_WIFI_DIRECT] == true

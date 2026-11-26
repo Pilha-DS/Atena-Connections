@@ -5,8 +5,10 @@ Console desktop Compose para o daemon Atena Sync. Fala só com
 
 ## Menus
 
-- **Dashboard** — resumo + gráfico de syncs (histórico in-memory do daemon)
-- **Sync** — dispositivos linkados, pedidos Aceitar/Recusar, token manual, transportes
+- **Dashboard** — resumo + gráfico de syncs + auditoria `→`/`←` do link preferido
+- **Sync** — dispositivos linkados (com `→` ida / `←` volta por link), pedidos
+  Aceitar/Recusar, token manual, transportes e **Rede privada** (SSID único
+  derivado do pareamento, ligar/desligar o AP)
 - **Apps** — apps que sincronizaram + streams
 
 ## Build / instalar
@@ -27,5 +29,9 @@ Só a GUI:
 
 ## Requisitos
 
-- JDK 21+
+- JDK 21+ (o build usa o toolchain 21; Gradle vem pelo `./gradlew`)
 - Daemon Atena Sync rodando na porta 18765
+- Desktop com OpenGL/fontes (`libglvnd`, `freetype2`, `fontconfig`, `libx11`);
+  normal em KDE Plasma. Sem eles a janela do Compose não abre
+- `gtk-update-icon-cache` e `update-desktop-database` são opcionais (cache do
+  menu/ícone após o `install.sh`)

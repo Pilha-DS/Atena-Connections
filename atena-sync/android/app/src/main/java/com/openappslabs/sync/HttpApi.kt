@@ -47,6 +47,8 @@ fun Application.configureSyncApi(
     messaging: MessagingService,
     events: EventBus,
     pairing: PairingService,
+    probe: PeerProbe? = null,
+    apManager: ApManager? = null,
     networkKind: () -> NetworkKind = { NetworkDetector.current() }
 ) {
     val json = Json {
@@ -292,6 +294,93 @@ fun Application.configureSyncApi(
         get("/api/v1/ping") {
             if (!authorize(call, database)) return@get
             call.respond(PingResponse(serverTime = System.currentTimeMillis()))
+        }
+
+        // Two-way reachability. The peer calls us back so both directions are
+        // proven; a one-way ping cannot detect a blocked inbound firewall.
+        post("/v1/peer/probe") {
+            if (!authorize(call, database)) return@post
+            val body = call.receive<ProbeRequest>()
+            var reverseOk = false
+            var reverseLatency = 0L
+            if (body.reverse && body.fromHost.isNotBlank() && body.fromPort > 0 && probe != null) {
+                val (ok, ms) = probe.callBack(
+                    host = body.fromHost,
+                    port = body.fromPort,
+                    token = database.authToken()
+                )
+                reverseOk = ok
+                reverseLatency = if (ok) ms else 0L
+            }
+            call.respond(
+                ProbeResponse(
+                    ok = true,
+                    deviceId = database.deviceId(),
+                    deviceName = config.deviceName,
+                    serverTime = System.currentTimeMillis(),
+                    reverseOk = reverseOk,
+                    reverseLatencyMs = reverseLatency
+                )
+            )
+        }
+
+        // Credentials for the daemon-hosted private AP. Derived from the
+        // pairing token + the two device ids, so both sides agree without
+        // typing a password. The PSK only leaves the daemon over loopback.
+        get("/v1/ap") {
+            val onLoopback = call.request.local.remoteHost in LOOPBACK_HOSTS
+            if (!onLoopback && !authorize(call, database)) return@get
+            val peerId = call.request.queryParameters["peer"].orEmpty()
+            val creds = ApIdentity.derive(database.authToken(), database.deviceId(), peerId)
+            val status = apManager?.status()
+            val host = status?.host?.takeIf { it.isNotBlank() } ?: ApManager.hostAddress()
+            call.respond(
+                ApInfoResponse(
+                    implemented = apManager != null,
+                    active = status?.active ?: false,
+                    ssid = creds.ssid,
+                    psk = if (onLoopback) creds.psk else "",
+                    hidden = creds.hidden,
+                    host = host,
+                    port = config.lanPort,
+                    channel = status?.channel ?: 0,
+                    reason = status?.reason.orEmpty(),
+                    // Link carries token + PSK: loopback (host UI) only.
+                    link = if (onLoopback) {
+                        ApLink.build(creds, database.authToken(), host, config.lanPort, peerId)
+                    } else {
+                        ""
+                    }
+                )
+            )
+        }
+
+        post("/v1/ap/up") {
+            if (call.request.local.remoteHost !in LOOPBACK_HOSTS) {
+                call.respond(HttpStatusCode.Forbidden, ErrorResponse("ap control only on loopback"))
+                return@post
+            }
+            if (apManager == null) {
+                call.respond(HttpStatusCode.NotImplemented, ErrorResponse("AP local não implementado nesta plataforma"))
+                return@post
+            }
+            val peerId = call.request.queryParameters["peer"].orEmpty()
+            val channel = call.request.queryParameters["channel"]?.toIntOrNull()
+            val creds = ApIdentity.derive(database.authToken(), database.deviceId(), peerId)
+            val status = apManager.up(creds, channel)
+            call.respond(status)
+        }
+
+        post("/v1/ap/down") {
+            if (call.request.local.remoteHost !in LOOPBACK_HOSTS) {
+                call.respond(HttpStatusCode.Forbidden, ErrorResponse("ap control only on loopback"))
+                return@post
+            }
+            if (apManager == null) {
+                call.respond(HttpStatusCode.NotImplemented, ErrorResponse("AP local não implementado nesta plataforma"))
+                return@post
+            }
+            call.respond(apManager.down())
         }
 
         post("/api/v1/sync") {

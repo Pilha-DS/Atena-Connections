@@ -59,6 +59,15 @@ class ApiClient(
     fun setHub(url: String, token: String): HubConfigResponse =
         put("/v1/hub", HubConfigRequest(url = url, token = token), auth = true)
 
+    fun ap(peerId: String = ""): ApInfoResponse =
+        get("/v1/ap?peer=$peerId", auth = false)
+
+    fun apUp(peerId: String = "", channel: Int? = null): ApStatusResponse =
+        post("/v1/ap/up?peer=$peerId" + (channel?.let { "&channel=$it" } ?: ""), Unit, auth = false)
+
+    fun apDown(): ApStatusResponse =
+        post("/v1/ap/down", Unit, auth = false)
+
     private inline fun <reified T> get(path: String, auth: Boolean): T {
         val builder = HttpRequest.newBuilder(URI.create(baseUrl + path))
             .timeout(Duration.ofSeconds(5))

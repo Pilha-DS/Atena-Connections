@@ -7,11 +7,13 @@
 package com.openappslabs.sync
 
 import android.app.Activity
+import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -52,6 +54,9 @@ class MainActivity : Activity() {
     private var syncTab = SyncTab.Devices
     private var appsTab = AppsTab.Connected
     private var refreshInFlight = false
+    /** Last SSID suggested in this session, used by "Esquecer". */
+    private var lastApSsid: String = ""
+    private val requestNearby = 4201
 
     private lateinit var masterBar: LinearLayout
     private lateinit var submenuBar: LinearLayout
@@ -66,6 +71,7 @@ class MainActivity : Activity() {
     private var hubUrlDraft: String = ""
     private var hubTokenDraft: String = ""
     private var manualTokenDraft: String = ""
+    private var pendingJoin: ApLinkData? = null
 
     private val refresh = object : Runnable {
         override fun run() {
@@ -176,6 +182,68 @@ class MainActivity : Activity() {
                 statusText.text = "Falha ao iniciar"
                 (statusDot.background as? GradientDrawable)?.setColor(color(R.color.danger))
             }
+
+        handleJoinLink(intent)
+    }
+
+    override fun onNewIntent(intent: android.content.Intent?) {
+        super.onNewIntent(intent)
+        handleJoinLink(intent)
+    }
+
+    /**
+     * `atena-sync://join?ssid=…&psk=…&token=…&host=…&port=…`
+     *
+     * Shared from the PC's GUI. Adopts the pairing token and registers the
+     * private AP as a hidden Wi‑Fi suggestion, so the user only taps allow.
+     */
+    private fun handleJoinLink(intent: android.content.Intent?) {
+        val data = ApLink.parse(intent?.dataString) ?: return
+        // Let the foreground service finish booting so the token can be
+        // applied to the live server, not only to the preference.
+        handler.postDelayed({ applyJoinLink(data) }, 800L)
+    }
+
+    private fun applyJoinLink(data: ApLinkData) {
+        if (data.token.length >= 8) {
+            PairingPrefs.saveToken(this, data.token)
+            SyncApp.serverOrNull()?.database()?.setAuthToken(data.token)
+        }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.NEARBY_WIFI_DEVICES) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingJoin = data
+            requestPermissions(arrayOf(android.Manifest.permission.NEARBY_WIFI_DEVICES), requestNearby)
+            return
+        }
+        val result = ApSuggestion.suggest(
+            this,
+            ApCredentials(ssid = data.ssid, psk = data.psk)
+        )
+        if (result.ok) lastApSsid = data.ssid
+        toast(result.message)
+        master = Master.Sync
+        syncTab = SyncTab.Devices
+        rebuildMasterBar()
+        rebuildSubmenu()
+        refreshAsync()
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == requestNearby &&
+            grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingJoin?.let { link ->
+                pendingJoin = null
+                applyJoinLink(link)
+            }
+        }
     }
 
     override fun onResume() {
@@ -386,12 +454,13 @@ class MainActivity : Activity() {
                 card.addView(
                     deviceRow(
                         peer.deviceName.ifBlank { peer.deviceId },
-                        pairedSubtitle(peer.host, peer.port)
+                        pairedSubtitle(peer.host, peer.port) + directionSuffix(peer)
                     )
                 )
             }
         }
         contentBox.addView(card)
+        renderPrivateAp(pair)
         contentBox.addView(spacer(16))
         contentBox.addView(title("Na mesma Wi‑Fi"))
         val nearbyCard = cardColumn()
@@ -418,6 +487,106 @@ class MainActivity : Activity() {
             }
         }
         contentBox.addView(nearbyCard)
+    }
+
+    private fun renderPrivateAp(pair: PairStatusResponse?) {
+        contentBox.addView(spacer(16))
+        contentBox.addView(title("Rede privada (sem senha)"))
+        val card = cardColumn()
+        card.addView(
+            muted(
+                "Somente o PC hospeda esta rede. O celular entra nela e continua com " +
+                    "internet pelo próprio Wi‑Fi do PC. Nome e senha são derivados do " +
+                    "pareamento, então você não digita nada."
+            )
+        )
+        card.addView(spacer(10))
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        row.addView(primaryButton("Conectar sem senha") { joinPrivateAp() })
+        row.addView(spacerH(8))
+        row.addView(dangerButton("Esquecer") { forgetPrivateAp() })
+        card.addView(row)
+        card.addView(spacer(8))
+        card.addView(
+            muted("No PC: atena-sync ap up --peer <id-deste-celular> (precisa root).")
+        )
+        val targets = pair?.pairedDevices.orEmpty()
+        if (targets.isNotEmpty()) {
+            card.addView(spacer(8))
+            card.addView(muted("Pares disponíveis: " + targets.joinToString { it.deviceName.ifBlank { it.deviceId.take(8) } }))
+        }
+        contentBox.addView(card)
+    }
+
+    private fun joinPrivateAp() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.NEARBY_WIFI_DEVICES) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(android.Manifest.permission.NEARBY_WIFI_DEVICES), requestNearby)
+            toast("Autorize 'Wi‑Fi por perto' e toque de novo")
+            return
+        }
+        val server = SyncApp.serverOrNull() ?: run {
+            toast("Serviço não está pronto")
+            return
+        }
+        val db = server.database() ?: return
+        val ids = (lastPair?.pairedDevices.orEmpty().map { it.deviceId })
+            .ifEmpty { db.pairedDeviceIds().toList() }
+            .filter { it != db.deviceId() }
+        if (ids.isEmpty()) {
+            toast("Pareie com o PC primeiro")
+            return
+        }
+        var lastSsid = ""
+        val messages = ids.map { peerId ->
+            val creds = ApIdentity.derive(db.authToken(), db.deviceId(), peerId)
+            lastSsid = creds.ssid
+            ApSuggestion.suggest(this, creds).message
+        }
+        lastApSsid = lastSsid
+        toast(messages.lastOrNull() ?: "nada a fazer")
+    }
+
+    private fun forgetPrivateAp() {
+        val ssid = lastApSsid
+        if (ssid.isBlank()) {
+            toast("Nenhuma rede privada registrada nesta sessão")
+            return
+        }
+        val result = ApSuggestion.forget(this, ssid)
+        toast(result.message)
+        if (result.ok) lastApSsid = ""
+    }
+
+    /** `→ ok 12ms 3 itens 120 KB/s` for the link that reaches this peer. */
+    private fun directionSuffix(peer: PeerDto): String {
+        val link = lastStatus?.links?.firstOrNull { it.peerDeviceId == peer.deviceId } ?: return ""
+        val directions = link.directions ?: return ""
+        val lane = if (link.kind == "ap") "AP privado" else "LAN"
+        fun fmt(dir: DirectionDto): String = buildString {
+            append(if (dir.ok) "✓" else "✗")
+            dir.latencyMs?.let { append(" ${it}ms") }
+            if (dir.items > 0) append(" · ${dir.items} itens")
+            if (dir.bytesPerSec > 1) append(" · ${humanRate(dir.bytesPerSec)}")
+        }
+        return "\n$lane  → ${fmt(directions.outbound)}    ← ${fmt(directions.inbound)}"
+    }
+
+    private fun humanRate(bytesPerSec: Double): String = when {
+        bytesPerSec >= 1_048_576 -> String.format("%.1f MB/s", bytesPerSec / 1_048_576.0)
+        bytesPerSec >= 1024 -> String.format("%.0f KB/s", bytesPerSec / 1024.0)
+        else -> String.format("%.0f B/s", bytesPerSec)
+    }
+
+    private fun humanBytes(bytes: Long): String = when {
+        bytes >= 1_048_576 -> String.format("%.1f MB", bytes / 1_048_576.0)
+        bytes >= 1024 -> String.format("%.1f KB", bytes / 1024.0)
+        else -> "$bytes B"
     }
 
     private fun renderRequests() {
@@ -901,7 +1070,7 @@ class MainActivity : Activity() {
     }
 
     private fun humanTransport(id: String): String = when (id) {
-        "lan" -> "LAN (Wi‑Fi local)"
+        "lan" -> "LAN / AP local (PC)"
         "hub_wifi" -> "Hub via Wi‑Fi"
         "hub_cellular" -> "Hub via celular"
         "wifi_direct" -> "Wi‑Fi Direct"

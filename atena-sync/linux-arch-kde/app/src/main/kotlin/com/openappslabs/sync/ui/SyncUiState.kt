@@ -48,6 +48,10 @@ class SyncUiState(
         private set
     var hub by mutableStateOf(HubConfigResponse())
         private set
+    var ap by mutableStateOf(ApInfoResponse())
+        private set
+    /** Paired device whose derived AP credentials we are showing. */
+    var apPeerId by mutableStateOf("")
 
     var daemonOnline by mutableStateOf(false)
         private set
@@ -92,6 +96,9 @@ class SyncUiState(
                 instances = runCatching { api.instances() }.getOrDefault(InstancesListResponse())
                 hub = runCatching { api.hub() }.getOrDefault(HubConfigResponse())
                 if (hubUrlDraft.isBlank()) hubUrlDraft = hub.url
+                val apPeer = apPeerId.ifBlank { pair.pairedDevices.firstOrNull()?.deviceId.orEmpty() }
+                apPeerId = apPeer
+                ap = runCatching { api.ap(apPeer) }.getOrDefault(ApInfoResponse())
                 daemonOnline = true
                 errorMessage = null
             }.onFailure {
@@ -106,6 +113,27 @@ class SyncUiState(
     fun acceptOffer(deviceId: String) = runAction { api.pairAccept(deviceId) }
 
     fun rejectOffer(deviceId: String) = runAction { api.pairReject(deviceId) }
+
+    fun startAp() = runAction {
+        val status = api.apUp(apPeerId)
+        PairActionResponse(
+            ok = status.active,
+            message = status.reason.ifBlank {
+                if (status.active) "AP ativo: ${status.ssid} · canal ${status.channel} · ${status.host}"
+                else "AP não subiu"
+            }
+        )
+    }
+
+    fun stopAp() = runAction {
+        val status = api.apDown()
+        PairActionResponse(ok = !status.active, message = "AP parado")
+    }
+
+    /** Feedback for UI-only actions (copy). */
+    fun notify(message: String) {
+        actionMessage = message
+    }
 
     fun applyManualToken() = runAction {
         val result = api.setToken(manualToken)
