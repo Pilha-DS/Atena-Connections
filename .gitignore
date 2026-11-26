@@ -31,23 +31,6 @@ release/
 *.db-wal
 jotter-server.zip
 
-# ---- Search: fork do Vicinae ----
-# O @Search é um submódulo (vicinae/, repo Pilha-DS/vicinae-rust): o conteúdo e
-# o CI dele vivem lá, não entram neste repo.
-
-# ---- Agenda: fork do Fossify Calendar versionado aqui ----
-# Mesma regra do search/: o código do upstream fica intacto no disco, mas o CI
-# dele (release, fastlane, dependabot) não roda por nós. O estado de release e
-# os relatórios do fastlane são gerados localmente.
-agenda/.github/workflows/
-agenda/.github/dependabot.yml
-agenda/.fossify/
-agenda/fastlane/report.xml
-agenda/fastlane/fastlane.json
-agenda/keystore.properties
-
-# ---- Logseq: fork do Logseq versionado aqui ----
-# O CI do upstream (build de release, mobile, fastlane) não roda por nós; os
-# arquivos ficam no disco, mas não entram no repo. O build (static/, node_modules/,
-# .shadow-cljs/) é ignorado pelo .gitignore do próprio fork.
-logseq/.github/workflows/
+# ---- Submódulos ----
+# agenda/, docs/, jotter/, kde/, logseq/ e vicinae/ são repositórios próprios:
+# os .gitignore deles cuidam do conteúdo, nada aqui se aplica por dentro.

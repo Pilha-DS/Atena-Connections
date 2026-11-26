@@ -1,3 +1,18 @@
 [submodule "vicinae"]
 	path = vicinae
 	url = git@github.com:Pilha-DS/vicinae-rust.git
+[submodule "agenda"]
+	path = agenda
+	url = git@github.com:Pilha-DS/agenda-atena.git
+[submodule "docs"]
+	path = docs
+	url = git@github.com:Pilha-DS/docs-atena.git
+[submodule "jotter"]
+	path = jotter
+	url = git@github.com:Pilha-DS/jotter-atena.git
+[submodule "kde"]
+	path = kde
+	url = git@github.com:Pilha-DS/kde-atena.git
+[submodule "logseq"]
+	path = logseq
+	url = git@github.com:Pilha-DS/logseq-atena.git
