@@ -26,10 +26,95 @@ BUILDS_DIR="${ATENA_BUILDS_DIR:-$HOME/Downloads/atena-builds}"
 
 usage() {
     cat <<EOF
-Usage: ./install.sh [uninstall [--purge]]
+Usage: ./install.sh [--check | uninstall [--purge]]
+
+  (nenhum)   build + install + autostart
+  --check    confere dependências e o daemon; não instala nada
+  uninstall  remove binário/autostart (preserva config + DB)
 
 Installs $APP_ID daemon to ~/.local/opt/$APP_ID and GUI to ~/.local/opt/$UI_APP_ID.
+
+A rede privada (SSID derivado do pareamento) usa hostapd + dnsmasq e root:
+  sudo pacman -S --needed hostapd dnsmasq iw iptables
+  sudo "\$HOME/.local/bin/$APP_ID" ap up --peer <deviceId>
 EOF
+}
+
+# Read-only environment report. Missing mandatory item exits non-zero; missing
+# AP tools only warn, because plain sync still works without them.
+check_env() {
+    local fail=0
+    local c v major
+
+    echo "==> Obrigatório"
+    if command -v java >/dev/null 2>&1; then
+        v="$(java -version 2>&1 | awk -F'"' '/version/ {print $2; exit}')"
+        major="${v%%.*}"
+        if [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 21 )); then
+            echo "  ok    java $v"
+        else
+            echo "  falha java ${v:-desconhecido} (precisa 21+)"
+            fail=1
+        fi
+    else
+        echo "  falha java (sudo pacman -S --needed jdk-openjdk)"
+        fail=1
+    fi
+
+    echo
+    echo "==> Opcional: rede privada (AP do PC)"
+    for c in hostapd dnsmasq iw iptables; do
+        if command -v "$c" >/dev/null 2>&1; then
+            echo "  ok    $c"
+        else
+            echo "  falta $c (só 'ap up' precisa)"
+        fi
+    done
+    if command -v nmcli >/dev/null 2>&1; then
+        echo "  ok    nmcli"
+    else
+        echo "  aviso nmcli ausente (regras do NetworkManager são puladas)"
+    fi
+
+    echo
+    echo "==> Desktop"
+    for c in gtk-update-icon-cache update-desktop-database; do
+        if command -v "$c" >/dev/null 2>&1; then
+            echo "  ok    $c"
+        else
+            echo "  aviso $c ausente (ícone/menu podem não atualizar)"
+        fi
+    done
+
+    echo
+    echo "==> Daemon"
+    if curl -fsS "http://127.0.0.1:${LOOPBACK_PORT}/health" >/dev/null 2>&1; then
+        echo "  ok    http://127.0.0.1:${LOOPBACK_PORT}/health"
+    else
+        echo "  parado (normal antes do primeiro ./install.sh)"
+    fi
+
+    echo
+    if (( fail == 0 )); then
+        echo "Ambiente OK."
+    else
+        echo "Falta requisito obrigatório acima." >&2
+    fi
+    return "$fail"
+}
+
+# The private AP is optional: the daemon runs fine without hostapd. Check and
+# explain, never sudo behind the user's back.
+check_ap_tools() {
+    local missing=()
+    command -v hostapd >/dev/null 2>&1 || missing+=("hostapd")
+    command -v dnsmasq >/dev/null 2>&1 || missing+=("dnsmasq")
+    command -v iw >/dev/null 2>&1 || missing+=("iw")
+    if (( ${#missing[@]} > 0 )); then
+        echo "warn: opcional para a rede privada (AP): falta ${missing[*]}" >&2
+        echo "      instale com: sudo pacman -S ${missing[*]}" >&2
+        echo "      sem isso: sync normal funciona; só o 'ap up' falha com aviso." >&2
+    fi
 }
 
 uninstall() {
@@ -39,6 +124,10 @@ uninstall() {
     fi
     echo "==> Stopping $APP_ID (if running)"
     stop_daemon
+    if [[ -f "$APP_DATA_DIR/hostapd.pid" ]]; then
+        echo "warn: a rede privada (AP) pode estar ativa; derrube antes de remover:" >&2
+        echo "      sudo \"$OPT_DIR/bin/$APP_ID\" ap down" >&2
+    fi
     echo "==> Removing $APP_ID install"
     rm -rf "$OPT_DIR" "$UI_OPT_DIR"
     rm -f "$BIN_DIR/$APP_ID" "$BIN_DIR/$UI_APP_ID" "$AUTOSTART_DIR/$APP_ID.desktop"
@@ -223,9 +312,30 @@ start_now() {
     fi
 }
 
+# Aborts when the pacman package is installed: both ship the same daemon and
+# would fight for the loopback/LAN ports.
+refuse_if_packaged() {
+    local pkg
+    for pkg in atena-sync atena-sync-bin; do
+        if pacman -Qq "$pkg" >/dev/null 2>&1; then
+            echo "Atena Sync já está instalado como pacote ($pkg)." >&2
+            echo "  ativar:  atena-sync-setup" >&2
+            echo "  remover: sudo pacman -R $pkg" >&2
+            return 1
+        fi
+    done
+    return 0
+}
+
 main() {
     case "${1:-}" in
         -h|--help) usage; exit 0 ;;
+        --check)
+            if ! check_env; then
+                exit 1
+            fi
+            exit 0
+            ;;
         uninstall)
             uninstall "${2:-}"
             exit 0
@@ -239,9 +349,14 @@ main() {
             ;;
     esac
 
+    if ! refuse_if_packaged; then
+        exit 1
+    fi
+
     install_app
     install_ui
     install_autostart
+    check_ap_tools
     start_now
     echo
     echo "Atena Sync installed."

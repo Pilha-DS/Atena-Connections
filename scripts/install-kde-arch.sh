@@ -333,6 +333,11 @@ install_sync() {
     step "Atena Sync (daemon LAN)"
     [[ -d "$SYNC_DIR" ]] || die "pasta do Atena Sync não encontrada: $SYNC_DIR"
     [[ -x "$SYNC_DIR/install.sh" ]] || die "instalador do Atena Sync não encontrado: $SYNC_DIR/install.sh"
+    # O pacote AUR já coloca o daemon em /usr; instalar de novo criaria dois.
+    if pacman -Qq atena-sync >/dev/null 2>&1 || pacman -Qq atena-sync-bin >/dev/null 2>&1; then
+        note "Atena Sync já vem do pacote AUR; pulando build local (ative com atena-sync-setup)"
+        return 0
+    fi
     ( cd "$SYNC_DIR" && ./install.sh ) || die "o install.sh do Atena Sync falhou"
     ok "daemon, autostart e health em 127.0.0.1:18765"
 }
