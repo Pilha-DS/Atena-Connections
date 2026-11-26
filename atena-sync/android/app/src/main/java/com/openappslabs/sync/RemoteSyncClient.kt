@@ -22,6 +22,7 @@ import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.timeout
+import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
@@ -52,6 +53,21 @@ class RemoteSyncClient {
             requestTimeoutMillis = 15_000
             socketTimeoutMillis = 15_000
         }
+    }
+
+    suspend fun ping(baseUrl: String, token: String = ""): Boolean {
+        return runCatching {
+            val response = http.get("${baseUrl.trimEnd('/')}/api/v1/ping") {
+                timeout {
+                    connectTimeoutMillis = 1_000
+                    requestTimeoutMillis = 1_500
+                }
+                if (token.isNotBlank()) {
+                    header(HttpHeaders.Authorization, "Bearer $token")
+                }
+            }
+            response.status == HttpStatusCode.OK
+        }.getOrDefault(false)
     }
 
     suspend fun sync(

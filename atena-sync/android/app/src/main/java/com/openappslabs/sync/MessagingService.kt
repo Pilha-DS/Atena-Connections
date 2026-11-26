@@ -376,16 +376,16 @@ class MessagingService(
         }
     }
 
-    private fun mapMessage(rs: java.sql.ResultSet): MessageDto =
+    private fun mapMessage(rs: Row): MessageDto =
         MessageDto(
-            id = rs.getString(1),
-            fromInstanceId = rs.getString(2),
-            fromDeviceId = rs.getString(3),
-            toInstanceId = rs.getString(4),
-            toDeviceId = rs.getString(5),
-            marker = rs.getString(6),
-            contentType = rs.getString(7),
-            payloadBase64 = rs.getString(8),
+            id = rs.getString(1).orEmpty(),
+            fromInstanceId = rs.getString(2).orEmpty(),
+            fromDeviceId = rs.getString(3).orEmpty(),
+            toInstanceId = rs.getString(4).orEmpty(),
+            toDeviceId = rs.getString(5).orEmpty(),
+            marker = rs.getString(6).orEmpty(),
+            contentType = rs.getString(7).orEmpty(),
+            payloadBase64 = rs.getString(8).orEmpty(),
             createdAt = rs.getLong(9),
             delivered = rs.getInt(10) != 0
         )

@@ -17,8 +17,7 @@
 package com.openappslabs.sync
 
 import org.slf4j.LoggerFactory
-import java.sql.Connection
-import java.sql.ResultSet
+import android.database.sqlite.SQLiteDatabase
 
 /** LWW merge for quick timers relay replica (same rules as Atena Hub). */
 class AgendaTimersSyncService(private val database: Database) {
@@ -81,7 +80,7 @@ class AgendaTimersSyncService(private val database: Database) {
     }
 
     private fun applyTimers(
-        connection: Connection,
+        connection: SQLiteDatabase,
         timers: List<AgendaTimerDto>,
         sequence: Sequence
     ): Int {
@@ -127,13 +126,13 @@ class AgendaTimersSyncService(private val database: Database) {
         return applied
     }
 
-    private fun storedCreatedTime(connection: Connection, uuid: String): Long? =
+    private fun storedCreatedTime(connection: SQLiteDatabase, uuid: String): Long? =
         connection.query("SELECT created_time FROM agenda_timers WHERE uuid = ?", uuid) {
             it.getLong(1)
         }
 
     private fun applyDeletions(
-        connection: Connection,
+        connection: SQLiteDatabase,
         deletions: List<AgendaTimerDeletionDto>,
         sequence: Sequence
     ): Int {
@@ -168,7 +167,7 @@ class AgendaTimersSyncService(private val database: Database) {
         return applied
     }
 
-    private class Sequence(private val connection: Connection) {
+    private class Sequence(private val connection: SQLiteDatabase) {
         private val initial = connection.query(
             "SELECT value FROM meta WHERE key = ?", Database.KEY_AGENDA_TIMERS_SEQ
         ) { it.getString(1)?.toLongOrNull() ?: 0L } ?: 0L
@@ -192,7 +191,7 @@ class AgendaTimersSyncService(private val database: Database) {
         }
     }
 
-    private fun ResultSet.readTimer(): AgendaTimerDto = AgendaTimerDto(
+    private fun Row.readTimer(): AgendaTimerDto = AgendaTimerDto(
         uuid = getString("uuid"),
         title = getString("title") ?: "",
         endTime = getLong("end_time"),

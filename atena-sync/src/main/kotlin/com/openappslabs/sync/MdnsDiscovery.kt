@@ -33,7 +33,8 @@ class MdnsDiscovery(
     private val deviceName: String,
     private val lanPort: Int,
     private val peers: PeerRegistry,
-    private val connections: ConnectionManager
+    private val connections: ConnectionManager,
+    private val onDiscovered: ((DiscoveredPeer) -> Unit)? = null
 ) : AutoCloseable {
 
     private val log = LoggerFactory.getLogger(MdnsDiscovery::class.java)
@@ -123,6 +124,7 @@ class MdnsDiscovery(
                     batteryImpact = 5
                 )
             )
+            onDiscovered?.invoke(peer)
             log.info("peer found: {} at {}:{}", name, host, port)
         }
     }

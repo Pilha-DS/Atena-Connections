@@ -79,8 +79,6 @@ dependencies {
     implementation("io.ktor:ktor-client-cio:3.0.3")
     implementation("io.ktor:ktor-client-content-negotiation:3.0.3")
 
-    // Desktop uses org.xerial sqlite-jdbc (JNI). On Android that ship has no
-    // ARM natives in the APK — use SQLDroid over the platform SQLite instead.
-    implementation("org.sqldroid:sqldroid:1.0.3")
+    // Native android.database.sqlite — no SQLDroid
     implementation("org.slf4j:slf4j-android:1.7.36")
 }

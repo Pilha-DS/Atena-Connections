@@ -12,10 +12,11 @@
 #   1. confere distro, Plasma e pré-requisitos;
 #   2. instala via pacman só o que falta (JDK 21, docker, toolchain do @Search…);
 #   3. configura a sessão gráfica (PATH com ~/.local/bin);
-#   4. chama o install.sh de cada projeto — o build fica com quem sabe fazer;
-#   5. registra os widgets do Plasma: eles aparecem em "Adicionar widgets",
+#   4. aplica a guarda de CPU/memória (reserva de 10% para o sistema);
+#   5. chama o install.sh de cada projeto — o build fica com quem sabe fazer;
+#   6. registra os widgets do Plasma: eles aparecem em "Adicionar widgets",
 #      mas nada é colocado no painel;
-#   6. verifica o resultado e diz exatamente o que falhou.
+#   7. verifica o resultado e diz exatamente o que falhou.
 #
 # Este é o único script do repo que mexe em algo fora de $HOME, e só via sudo
 # para o pacman. Todo o resto instala em ~/.local, ~/.config e ~/.local/share.
@@ -29,10 +30,17 @@ DOCS_DIR="$REPO_ROOT/docs"
 HUB_DIR="$REPO_ROOT/atena-hub"
 SYNC_DIR="$REPO_ROOT/atena-sync"
 LOGSEQ_DIR="$REPO_ROOT/logseq"
+GUARD_SCRIPT="$REPO_ROOT/scripts/cpu-guard.sh"
 DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/atena"
-ENV_FILE="$CONFIG_HOME/environment.d/50-atena-path.conf"
+# PATH da sessão gráfica. environment.d não serve: o systemd --user ignora
+# PATH vindo dali, então o PATH é fixado no drop-in do plasmashell, que é quem
+# inicia os plasmoids e os apps do menu.
+LEGACY_ENV_FILE="$CONFIG_HOME/environment.d/50-atena-path.conf"
+PLASMASHELL_DROPIN_DIR="$CONFIG_HOME/systemd/user/plasma-plasmashell.service.d"
+PLASMASHELL_DROPIN="$PLASMASHELL_DROPIN_DIR/10-atena-path.conf"
+FALLBACK_PATH="/usr/local/sbin:/usr/local/bin:/usr/bin:/bin"
 
 # Pacotes do que os apps precisam. O runtime das apps vai embutido na app image
 # (createDistributable), então o JDK só é necessário para buildar.
@@ -77,6 +85,7 @@ DO_HUB=0
 DO_SYNC=1
 DO_LOGSEQ=1
 DO_WIDGETS=1
+DO_GUARD=1
 SKIP_DEPS=0
 ASSUME_YES=0
 FORCE=0
@@ -101,11 +110,13 @@ fail() { printf '%sfalhou:%s %s\n' "$C_ERR" "$C_OFF" "$*" >&2; ERRORS=$((ERRORS 
 die()  { printf '%serro:%s %s\n' "$C_ERR" "$C_OFF" "$*" >&2; exit 1; }
 
 usage() {
-    sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    # Só o cabeçalho de comentário; para no primeiro comando.
+    awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "${BASH_SOURCE[0]}"
     cat <<'EOF'
 Opções:
   --check            confere pré-requisitos e estado; não altera nada
-  --only LISTA       notes, agenda, docs, search, logseq, hub, sync (separados por vírgula)
+  --only LISTA       notes, agenda, docs, search, logseq, hub, sync, guard (separados por vírgula)
+  --no-guard         não aplica a reserva de CPU/memória (scripts/cpu-guard.sh)
   --hub              instala/atualiza também o Atena Hub via docker compose
   --skip-deps        não instala pacotes (use quando já sabe que estão lá)
   --no-widgets       pula o registro dos widgets do Plasma
@@ -202,28 +213,90 @@ install_deps() {
 # Configuração inicial
 # ---------------------------------------------------------------------------
 
+# PATH com que o systemd --user (e portanto o plasmashell) sobe hoje. O PATH do
+# shell que chama o instalador não serve de referência: ele costuma ter
+# ~/.local/bin e esconde justamente o caso em que a sessão gráfica não tem.
+session_path() {
+    local p=""
+    if command -v systemctl >/dev/null 2>&1; then
+        p="$(systemctl --user show-environment 2>/dev/null \
+            | sed -n 's/^PATH=//p' | head -n 1)"
+    fi
+    [[ -n "$p" ]] || p="$FALLBACK_PATH"
+    printf '%s\n' "$p"
+}
+
+# PATH real do plasmashell em execução — é ele que os plasmoids e os apps do
+# menu herdam. Cai para o do systemd --user quando ele ainda não está de pé.
+plasma_path() {
+    local pid=""
+    pid="$(pgrep -x plasmashell 2>/dev/null | head -n 1)"
+    if [[ -n "$pid" && -r "/proc/$pid/environ" ]]; then
+        tr '\0' '\n' < "/proc/$pid/environ" | sed -n 's/^PATH=//p' | head -n 1
+        return 0
+    fi
+    session_path
+}
+
+remove_session_path() {
+    # Configuração antiga (PATH em environment.d): não funciona e ainda deixa
+    # um `$PATH` literal no arquivo. Só removo o que é nosso.
+    if [[ -f "$LEGACY_ENV_FILE" ]] \
+        && grep -q "Gerado por Atena: scripts/install-kde-arch.sh" "$LEGACY_ENV_FILE" 2>/dev/null; then
+        rm -f "$LEGACY_ENV_FILE"
+    fi
+    if [[ -f "$PLASMASHELL_DROPIN" ]] \
+        && grep -q "Gerado por Atena: scripts/install-kde-arch.sh" "$PLASMASHELL_DROPIN" 2>/dev/null; then
+        rm -f "$PLASMASHELL_DROPIN"
+        rmdir --ignore-fail-on-non-empty "$PLASMASHELL_DROPIN_DIR" 2>/dev/null || true
+    fi
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl --user daemon-reload >/dev/null 2>&1 || true
+    fi
+}
+
+install_session_path() {
+    local base=""
+    base="$(session_path)"
+    if [[ ":$base:" == *":$HOME/.local/bin:"* ]]; then
+        ok "~/.local/bin já está no PATH da sessão gráfica"
+        remove_session_path
+        return 0
+    fi
+
+    # O ExecStart do plasmashell usa caminho absoluto, então trocar o PATH do
+    # serviço não afeta a inicialização; só os filhos (plasmoids e apps do
+    # menu) passam a achar os helpers. O valor é fixado porque Environment=
+    # não expande `$PATH`; rodar o instalador de novo atualiza.
+    mkdir -p "$PLASMASHELL_DROPIN_DIR" || die "não consegui criar $PLASMASHELL_DROPIN_DIR"
+    cat > "$PLASMASHELL_DROPIN" <<EOF
+# Gerado por Atena: scripts/install-kde-arch.sh
+# O systemd --user não põe ~/.local/bin no PATH, então plasmoids e apps do
+# menu não achavam os helpers (o notify-send da Agenda, o systemsettings do
+# Atena…). Fixado aqui porque environment.d não aplica PATH.
+[Service]
+Environment=PATH=$HOME/.local/bin:$base
+EOF
+    ok "PATH da sessão gráfica atualizado ($PLASMASHELL_DROPIN)"
+    if [[ ":$(plasma_path):" == *":$HOME/.local/bin:"* ]]; then
+        ok "plasmashell já está rodando com ~/.local/bin"
+    else
+        warn "reinicie o plasmashell para valer agora: systemctl --user restart plasma-plasmashell"
+    fi
+}
+
 configure_environment() {
     step "configuração inicial da sessão"
 
     mkdir -p "$STATE_DIR" || die "não consegui criar $STATE_DIR"
     ok "estado em $STATE_DIR"
 
-    # As .desktop usam caminho absoluto, mas o vicinae, os atalhos e os
-    # plasmoids procuram os helpers pelo PATH. O environment.d é o que o
-    # systemd --user (e portanto a sessão Plasma) lê.
-    if [[ ":$PATH:" == *":$HOME/.local/bin:"* ]]; then
-        ok "~/.local/bin já está no PATH"
-    else
-        mkdir -p "$(dirname "$ENV_FILE")"
-        cat > "$ENV_FILE" <<EOF
-# Gerado por Atena: scripts/install-kde-arch.sh
-# Coloca os lançadores em ~/.local/bin no PATH da sessão gráfica.
-PATH=$HOME/.local/bin:$PATH
-EOF
-        ok "PATH da sessão gráfica atualizado ($ENV_FILE)"
-        warn "faça logout/login para o PATH valer em toda a sessão"
-    fi
+    install_session_path
     export PATH="$HOME/.local/bin:$PATH"
+
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl --user daemon-reload >/dev/null 2>&1 || true
+    fi
 
     if command -v kbuildsycoca6 >/dev/null 2>&1; then
         kbuildsycoca6 --noincremental >/dev/null 2>&1 || true
@@ -246,6 +319,14 @@ install_notes() {
     required_project "$NOTES_DIR" "Notes"
     ( cd "$NOTES_DIR" && ./scripts/install.sh ) || die "o install.sh do Notes falhou"
     ok "app, lançador e widget instalados"
+}
+
+install_guard() {
+    if [[ ! -x "$GUARD_SCRIPT" ]]; then
+        fail "scripts/cpu-guard.sh não encontrado"
+        return 0
+    fi
+    "$GUARD_SCRIPT" || fail "guarda de CPU/memória falhou (veja acima)"
 }
 
 install_sync() {
@@ -492,11 +573,19 @@ verify() {
     if [[ "$DO_SYNC" -eq 1 ]]; then
         verify_file "$HOME/.local/opt/atena-sync/bin/atena-sync" "Atena Sync (daemon)"
         verify_file "$HOME/.local/bin/atena-sync" "Atena Sync (lançador)"
+        verify_file "$HOME/.local/opt/atena-sync-ui/bin/atena-sync-ui" "Atena Sync (GUI)"
+        verify_file "$HOME/.local/bin/atena-sync-ui" "Atena Sync (GUI lançador)"
         verify_file "$CONFIG_HOME/autostart/atena-sync.desktop" "Atena Sync (autostart)"
+        verify_file "$DATA_HOME/applications/atena-sync-status.desktop" "Atena Sync (console)"
         if curl -fsS "http://127.0.0.1:18765/health" >/dev/null 2>&1; then
             ok "Atena Sync (health em 127.0.0.1:18765)"
         else
             fail "Atena Sync (health em 127.0.0.1:18765)"
+        fi
+        if curl -fsS "http://127.0.0.1:18765/v1/sync-history" >/dev/null 2>&1; then
+            ok "Atena Sync (sync-history)"
+        else
+            fail "Atena Sync (sync-history)"
         fi
     fi
     if [[ "$DO_AGENDA" -eq 1 ]]; then
@@ -532,6 +621,13 @@ verify() {
     if [[ "$PLASMA_OK" -eq 1 ]]; then
         [[ "$DO_NOTES" -eq 1 ]] && verify_file "$DATA_HOME/kwin/scripts/jotter-widget/contents/code/main.js" "Notes (script do KWin)"
         [[ "$DO_AGENDA" -eq 1 ]] && verify_file "$DATA_HOME/kwin/scripts/agenda-widget/contents/code/main.js" "Agenda (script do KWin)"
+    fi
+    if [[ "$DO_GUARD" -eq 1 ]]; then
+        if "$GUARD_SCRIPT" --check >/dev/null 2>&1; then
+            ok "guarda de CPU e memória (reserva de 10%)"
+        else
+            fail "guarda de CPU e memória divergente (rode scripts/cpu-guard.sh --check)"
+        fi
     fi
     if [[ "$DO_HUB" -eq 1 ]]; then
         if docker ps --filter name=atena-hub --format '{{.Names}}' 2>/dev/null | grep -qx "atena-hub"; then
@@ -570,7 +666,10 @@ uninstall() {
         ( cd "$SEARCH_DIR" && "./$uninstaller" --uninstall --prefix "$HOME/.local" ) \
             || warn "uninstall do @Search falhou"
     fi
-    rm -f "$ENV_FILE"
+    if [[ "$DO_GUARD" -eq 1 && -x "$GUARD_SCRIPT" ]]; then
+        "$GUARD_SCRIPT" --uninstall || warn "uninstall da guarda de CPU/memória falhou"
+    fi
+    remove_session_path
     if command -v kbuildsycoca6 >/dev/null 2>&1; then
         kbuildsycoca6 --noincremental >/dev/null 2>&1 || true
     fi
@@ -617,6 +716,16 @@ check() {
         fi
     fi
 
+    local sess_path
+    sess_path="$(plasma_path)"
+    if [[ ":$sess_path:" == *":$HOME/.local/bin:"* ]]; then
+        ok "PATH da sessão gráfica: ~/.local/bin presente"
+    elif [[ -f "$PLASMASHELL_DROPIN" ]]; then
+        note "PATH da sessão gráfica: drop-in pronto; reinicie o plasmashell para aplicar"
+    else
+        note "PATH da sessão gráfica: ~/.local/bin ausente (rode ./scripts/install-kde-arch.sh)"
+    fi
+
     step "o que já está instalado"
     local entry
     for entry in \
@@ -642,6 +751,14 @@ check() {
         done
     fi
 
+    if [[ -x "$GUARD_SCRIPT" ]]; then
+        if "$GUARD_SCRIPT" --check >/dev/null 2>&1; then
+            ok "guarda de CPU e memória: ativa"
+        else
+            note "guarda de CPU e memória: ausente ou divergente"
+        fi
+    fi
+
     step "resumo"
     note "este comando não alterou nada."
     note "para instalar: ./scripts/install-kde-arch.sh"
@@ -659,13 +776,14 @@ parse_args() {
             --uninstall) MODE="uninstall" ;;
             --hub)       DO_HUB=1 ;;
             --no-widgets) DO_WIDGETS=0 ;;
+            --no-guard)  DO_GUARD=0 ;;
             --skip-deps) SKIP_DEPS=1 ;;
             --force)     FORCE=1 ;;
             --yes|-y)    ASSUME_YES=1 ;;
             --only)
                 shift
-                [[ -n "${1:-}" ]] || die "--only precisa de uma lista: notes,agenda,docs,search,logseq,hub,sync"
-                DO_NOTES=0; DO_AGENDA=0; DO_DOCS=0; DO_SEARCH=0; DO_HUB=0; DO_SYNC=0; DO_LOGSEQ=0
+                [[ -n "${1:-}" ]] || die "--only precisa de uma lista: notes,agenda,docs,search,logseq,hub,sync,guard"
+                DO_NOTES=0; DO_AGENDA=0; DO_DOCS=0; DO_SEARCH=0; DO_HUB=0; DO_SYNC=0; DO_LOGSEQ=0; DO_GUARD=0
                 local item
                 local IFS=,
                 for item in $1; do
@@ -677,7 +795,8 @@ parse_args() {
                         logseq)  DO_LOGSEQ=1 ;;
                         hub)     DO_HUB=1 ;;
                         sync)    DO_SYNC=1 ;;
-                        *) die "--only não conhece '$item' (use notes, agenda, docs, search, logseq, hub, sync)" ;;
+                        guard)   DO_GUARD=1 ;;
+                        *) die "--only não conhece '$item' (use notes, agenda, docs, search, logseq, hub, sync, guard)" ;;
                     esac
                 done
                 unset IFS
@@ -716,13 +835,17 @@ root_followups() {
         pending+=("sudo usermod -aG docker \$USER   # e faça logout/login")
     fi
 
+    if [[ "$DO_GUARD" -eq 1 ]] && ! systemctl is-active --quiet systemd-oomd 2>/dev/null; then
+        pending+=("sudo systemctl enable --now systemd-oomd.service systemd-oomd.socket   # mata um app em vez de travar")
+    fi
+
     if [[ ${#pending[@]} -eq 0 ]]; then
         return 0
     fi
 
-    printf '\n%sPendências que precisam de root (opcionais):%s\n' "$C_WARN" "$C_OFF"
+    printf '\n%sPendências que precisam de root:%s\n' "$C_WARN" "$C_OFF"
     printf '  %s\n' "${pending[@]}"
-    note "sem elas o @Search funciona, mas sem colar/snippets."
+    note "são opcionais; sem elas os apps funcionam, mas perdem o recurso indicado."
 }
 
 summary() {
@@ -791,6 +914,9 @@ main() {
     install_deps
     configure_environment
 
+    if [[ "$DO_GUARD" -eq 1 ]]; then
+        install_guard
+    fi
     if [[ "$DO_SYNC" -eq 1 ]]; then
         install_sync
     fi

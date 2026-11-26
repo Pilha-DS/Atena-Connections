@@ -17,8 +17,7 @@
 package com.openappslabs.sync
 
 import org.slf4j.LoggerFactory
-import java.sql.Connection
-import java.sql.ResultSet
+import android.database.sqlite.SQLiteDatabase
 
 /** LWW merge for the local agenda events relay replica (same rules as Atena Hub). */
 class AgendaSyncService(private val database: Database) {
@@ -80,7 +79,7 @@ class AgendaSyncService(private val database: Database) {
         } ?: 0L
     }
 
-    private fun applyEvents(connection: Connection, events: List<AgendaEventDto>, sequence: Sequence): Int {
+    private fun applyEvents(connection: SQLiteDatabase, events: List<AgendaEventDto>, sequence: Sequence): Int {
         var applied = 0
         for (event in events) {
             val uuid = event.uuid.trim()
@@ -129,11 +128,11 @@ class AgendaSyncService(private val database: Database) {
         return applied
     }
 
-    private fun storedCreatedTime(connection: Connection, uuid: String): Long? =
+    private fun storedCreatedTime(connection: SQLiteDatabase, uuid: String): Long? =
         connection.query("SELECT created_time FROM agenda_events WHERE uuid = ?", uuid) { it.getLong(1) }
 
     private fun applyDeletions(
-        connection: Connection,
+        connection: SQLiteDatabase,
         deletions: List<AgendaDeletionDto>,
         sequence: Sequence
     ): Int {
@@ -168,7 +167,7 @@ class AgendaSyncService(private val database: Database) {
         return applied
     }
 
-    private class Sequence(private val connection: Connection) {
+    private class Sequence(private val connection: SQLiteDatabase) {
         private val initial = connection.query(
             "SELECT value FROM meta WHERE key = ?", Database.KEY_AGENDA_SEQ
         ) { it.getString(1)?.toLongOrNull() ?: 0L } ?: 0L
@@ -192,7 +191,7 @@ class AgendaSyncService(private val database: Database) {
         }
     }
 
-    private fun ResultSet.readEvent(): AgendaEventDto = AgendaEventDto(
+    private fun Row.readEvent(): AgendaEventDto = AgendaEventDto(
         uuid = getString("uuid"),
         title = getString("title"),
         description = getString("description"),

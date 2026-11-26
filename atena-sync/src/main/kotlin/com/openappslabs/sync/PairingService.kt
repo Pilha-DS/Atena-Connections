@@ -196,6 +196,7 @@ class PairingService(
         acceptedPending[id] = complete
         inbox.remove(id)
         database.addPairedDevice(id)
+        database.upsertLanEndpoint(id, host, port, offer.fromDeviceName)
         events.emit("pair.accepted", """{"deviceId":"$id"}""")
 
         val pushed = withContext(Dispatchers.IO) {

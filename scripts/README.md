@@ -6,6 +6,8 @@ entre eles: só orquestram comandos que cada projeto já sabe rodar.
 | Script | Para quê |
 | --- | --- |
 | `install-kde-arch.sh` | instala tudo no Arch + KDE Plasma 6 (sync, apps, widgets, deps, hub) |
+| `cpu-guard.sh` | reserva dura de RAM para o essencial e 10% de CPU; o resto divide um pool |
+| `atena-host-guard.sh` | teto de memória dos containers Docker e swap zram maior (root) |
 | `android-release.sh` | builda APKs de release assinados com o cofre persistente |
 
 ## `install-kde-arch.sh`
@@ -25,7 +27,8 @@ Porta de entrada do monorepo numa máquina Arch Linux com KDE Plasma 6.
 | --- | --- |
 | ambiente | exige Arch (ou `--force`) e detecta Plasma 6 |
 | dependências | `pacman -S --needed` só do que falta (`PACMAN_PKGS`) |
-| configuração | cria `~/.local/state/atena`, põe `~/.local/bin` no PATH via `~/.config/environment.d` |
+| configuração | cria `~/.local/state/atena` e põe `~/.local/bin` no PATH da sessão gráfica via drop-in do `plasma-plasmashell.service` (o `environment.d` não aplica `PATH`; reinicie o plasmashell para valer na hora) |
+| guarda | chama `scripts/cpu-guard.sh`: reserva dura para o essencial + pool compartilhado |
 | sync | chama `atena-sync/install.sh` (daemon LAN em `127.0.0.1:18765`) |
 | apps | chama o `install.sh` de `jotter/linux-arch-kde`, `agenda/linux-arch-kde`, `docs/` e o `build-and-install.sh` do `@Search` (compila o fork) |
 | logseq | chama `logseq/scripts/install.sh`: compila o release (cljs + Electron) e instala em `~/.local/opt/atena-logseq` |
@@ -69,6 +72,146 @@ Se a mudança altera o que precisa existir na máquina (pacote, widget, atalho,
 autostart, binário em `~/.local`), atualize este script no mesmo commit — o
 checklist está em
 [`.cursor/rules/bash-installer.mdc`](../.cursor/rules/bash-installer.mdc).
+
+## `cpu-guard.sh`
+
+Reserva **10% da máquina** para o sistema — e para os apps que você escolher —
+mesmo quando um build, um navegador ou o Baloo tentam ocupar tudo. Usa cgroups
+v2 do systemd e **não precisa de root**.
+
+```bash
+./scripts/cpu-guard.sh              # aplica/atualiza
+./scripts/cpu-guard.sh --check      # confere; sai 1 se divergir
+./scripts/cpu-guard.sh --uninstall  # remove (apps e dados intactos)
+```
+
+Grupo protegido (**core + KDE + @Search**): 10% de CPU e uma reserva **dura** de
+RAM que os apps não conseguem tomar. O resto divide um pool.
+
+| Slice | CPU | RAM | Para quê |
+| --- | --- | --- | --- |
+| `app.slice` | 85% | pool inteiro como `MemoryMax` | apps comuns (editor, navegador, builds) |
+| `background.slice` | 5% | 4% do pool | indexador (Baloo) e tarefas de fundo |
+| `session.slice` | sem teto | **`MemoryMin` 19% (~6 GB) + `MemoryLow`** | KWin, plasmashell **e @Search** |
+| `priority.slice` | sem teto | — | apps lançados com `atena-priority` |
+
+### Reserva dura + pool, sem somar tetos
+
+O modelo anterior somava tetos, e isso desperdiçava RAM: ollama e Docker ficam
+ociosos a maior parte do tempo, mas a parte deles ficava parada enquanto os apps
+passavam aperto. Pior: se a soma dos tetos passasse da RAM física, o kernel
+escolhia quem morre **antes** de qualquer `MemoryMax` agir.
+
+Agora só o essencial é garantido, e o resto é pool:
+
+```
+RAM total                                 31772 MiB
+  essencial    MemoryMin (intocável)       6036 MiB   19%
+  daemons      system.slice (folga)        1906 MiB
+  pool compartilhado                      25736 MiB   81%
+```
+
+Dentro do pool **os `MemoryMax` não somam** — cada um pode usar o pool inteiro
+quando os outros estão ociosos. A ordem de quem cede vem do `MemoryLow`:
+
+| Consumidor | `MemoryLow` (prioridade) | `MemoryHigh` (freio) | `MemoryMax` |
+| --- | --- | --- | --- |
+| ollama | 953 MiB | 8260 MiB | pool |
+| atena-docker | 1906 MiB | 8260 MiB | pool |
+| app.slice | 0 | 95% do pool | pool |
+| background.slice | 0 | 4% do pool | 4% do pool |
+
+`MemoryLow` é o que dá prioridade ao ollama: quando um modelo carrega, o kernel
+reclama primeiro de quem está **acima** do próprio low — ou seja, dos apps, que
+têm low=0. E é inerte quando o serviço está ocioso, então nesse caso os apps
+usam o pool inteiro.
+
+> `MemoryLow` só ordena **irmãos**. Por isso docker e ollama passam a viver em
+> `atena.slice` (o ollama via `Slice=atena.slice` no drop-in): assim o low
+> agregado deles vale no nível da raiz, contra `user.slice`, onde ficam os apps.
+
+`MemoryMin` é diferente: é garantia **absoluta**, o kernel nunca reclama essas
+páginas, em qualquer nível da árvore. É o que impede um app de derrubar o
+desktop.
+
+> O launcher `vicinae` (@Search) sai de `app.slice` e entra em `session.slice`
+> por drop-in em `~/.config/systemd/user/vicinae.service.d/10-atena-reserve.conf`.
+> Como a unit usa `--replace` com `KillMode=process`, o processo antigo segura o
+> cgroup; depois de instalar o drop-in, pare a unit, mate o que sobrar no cgroup
+> antigo e suba de novo (ou apenas faça logout/login).
+
+`MemoryHigh` é o freio: acima dele o kernel reclama cache e desacelera a slice.
+`MemoryMax` é o último recurso: o kernel mata um processo **dentro da slice**,
+nunca a máquina inteira.
+
+Como `app` + `background` somam 90%, os 10% restantes **não podem** ser tomados
+pelos apps comuns. Quem usa a reserva é o desktop e o que você promover:
+
+```bash
+atena-priority firefox          # ou troque o Exec= do .desktop
+```
+
+Os percentuais vêm de `~/.config/atena/cpu-guard.conf` (ou de variável de
+ambiente, que vence o arquivo): `ATENA_CPU_APP_PCT`, `ATENA_CPU_BG_PCT`,
+`ATENA_MEM_SESSION_MIN_PCT`, `ATENA_MEM_SYSTEM_PCT`, `ATENA_MEM_APP_HIGH_PCT`,
+`ATENA_MEM_BG_PCT`, `ATENA_MEM_BG_MAX_PCT`, `ATENA_MEM_OLLAMA_LOW_PCT`,
+`ATENA_MEM_OLLAMA_HIGH_PCT`, `ATENA_MEM_DOCKER_LOW_PCT`,
+`ATENA_MEM_DOCKER_HIGH_PCT`.
+
+Os tetos nominais de `app` + `background` + Docker + ollama não precisam caber
+na RAM: a garantia real é o `MemoryMin` do essencial. Sob pressão, o kernel tira
+memória de quem está acima do `MemoryLow` — os apps — antes de encostar no
+essencial.
+
+Fica tudo em `~/.config/systemd/user/` e `~/.local/bin/atena-priority`. A única
+pendência de root é o `systemd-oomd` (opcional): ele escolhe o app pela pressão
+de memória antes do `MemoryMax`; sem ele, quem mata no limite é o kernel.
+
+> **Não alcança containers.** Docker roda em `system.slice`, fora destas slices.
+> Para isso existe o [`atena-host-guard.sh`](#atena-host-guardsh).
+
+```bash
+sudo systemctl enable --now systemd-oomd.service systemd-oomd.socket
+```
+
+O `install-kde-arch.sh` chama este script por padrão; use `--no-guard` para pular.
+
+## `atena-host-guard.sh`
+
+Fecha os furos que o `cpu-guard.sh` não alcança: **containers Docker rodam em
+`system.slice`**, não em `app.slice`. Em 25/11 um worker chegou a 17,9 GB,
+encheu a swap de 4 GB e disparou um OOM global (`task_memcg=/system.slice/docker-…`)
+que derrubou a sessão.
+
+```bash
+sudo ./scripts/atena-host-guard.sh              # aplica (reinicia o docker)
+sudo ./scripts/atena-host-guard.sh --check      # confere; sai 1 se divergir
+sudo ./scripts/atena-host-guard.sh --no-restart # aplica sem reiniciar serviços
+sudo ./scripts/atena-host-guard.sh --uninstall  # desfaz
+```
+
+| O que faz | Como |
+| --- | --- |
+| slice pai dos serviços | cria `atena.slice` com `MemoryLow` agregado (9% da RAM) para docker e ollama valerem contra os apps no nível da raiz |
+| memória dos containers | cria `atena-docker.slice` (`MemoryLow` 6%, `MemoryHigh` 26%, `MemoryMax` = pool) e põe `cgroup-parent` no `/etc/docker/daemon.json`, preservando as outras chaves |
+| memória do ollama | drop-in em `/etc/systemd/system/ollama.service.d/90-atena-mem.conf` com `Slice=atena.slice`, `MemoryLow` 3%, `MemoryHigh` 26% e `MemoryMax` = pool |
+| swap maior | drop-in do zram-generator em `/etc/systemd/zram-generator.conf.d/atena.conf` com `zram-size = min(ram / 2, 12288)` |
+
+Os valores saem de `ATENA_MEM_DOCKER_LOW_PCT`, `ATENA_MEM_DOCKER_HIGH_PCT`,
+`ATENA_MEM_OLLAMA_LOW_PCT` e `ATENA_MEM_OLLAMA_HIGH_PCT` em
+`~/.config/atena/cpu-guard.conf` (do usuário que chamou o `sudo`), e o pool é
+calculado a partir de `ATENA_MEM_SESSION_MIN_PCT`. Sobrescreva pontualmente com
+`ATENA_DOCKER_MEM_LOW`, `ATENA_DOCKER_MEM_HIGH`, `ATENA_DOCKER_MEM_MAX`,
+`ATENA_OLLAMA_MEM_LOW`, `ATENA_OLLAMA_MEM_HIGH`, `ATENA_OLLAMA_MEM_MAX` e
+`ATENA_ZRAM_SIZE`.
+O `daemon.json` original fica em `/var/lib/atena-host-guard/daemon.json`.
+
+O `MemoryHigh` de 26% (~8 GB) é o que evita o incidente de 17,9 GB: um worker
+que estoure esse ponto é freado em swap em vez de chegar ao pool inteiro. O
+`MemoryMax` = pool só age se ele passar do freio e consumir tudo.
+
+Reiniciar o docker **para e sobe os containers de novo**; volumes e dados não
+são tocados, mas o serviço fica indisponível por alguns segundos.
 
 ## `android-release.sh`
 

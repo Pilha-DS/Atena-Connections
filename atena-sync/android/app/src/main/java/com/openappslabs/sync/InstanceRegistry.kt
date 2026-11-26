@@ -6,7 +6,7 @@
 
 package com.openappslabs.sync
 
-import java.sql.Connection
+import android.database.sqlite.SQLiteDatabase
 import java.util.UUID
 
 /**
@@ -182,7 +182,7 @@ class InstanceRegistry(
         return true
     }
 
-    private fun loadOne(connection: Connection, id: String): InstanceDto? {
+    private fun loadOne(connection: SQLiteDatabase, id: String): InstanceDto? {
         val row = connection.query(
             "SELECT instance_id, name, enabled, created_at, updated_at FROM instances WHERE instance_id = ?",
             id
@@ -198,7 +198,7 @@ class InstanceRegistry(
         val markers = connection.queryList(
             "SELECT marker FROM instance_markers WHERE instance_id = ? ORDER BY marker",
             id
-        ) { it.getString(1) }
+        ) { it.getString(1).orEmpty() }
         return InstanceDto(
             instanceId = row[0] as String,
             name = row[1] as String,

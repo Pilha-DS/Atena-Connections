@@ -17,8 +17,7 @@
 package com.openappslabs.sync
 
 import org.slf4j.LoggerFactory
-import java.sql.Connection
-import java.sql.ResultSet
+import android.database.sqlite.SQLiteDatabase
 
 /** LWW merge for the local jotter relay replica (same rules as Atena Hub). */
 class SyncService(private val database: Database) {
@@ -44,11 +43,11 @@ class SyncService(private val database: Database) {
             deletions = connection.queryList(
                 "SELECT uuid, deleted_at FROM tombstones WHERE sync_seq > ? AND sync_seq <= ? ORDER BY sync_seq",
                 request.cursor, maxSeq
-            ) { DeletionDto(uuid = it.getString(1), deletedAt = it.getLong(2)) },
+            ) { DeletionDto(uuid = it.getString(1).orEmpty(), deletedAt = it.getLong(2)) },
             categories = connection.queryList(
                 "SELECT name FROM categories WHERE sync_seq > ? AND sync_seq <= ? ORDER BY sync_seq",
                 request.cursor, maxSeq
-            ) { it.getString(1) }
+            ) { it.getString(1).orEmpty() }
         )
 
         if (request.notes.isNotEmpty() || request.deletions.isNotEmpty() || request.categories.isNotEmpty()) {
@@ -76,11 +75,11 @@ class SyncService(private val database: Database) {
             deletions = connection.queryList(
                 "SELECT uuid, deleted_at FROM tombstones WHERE sync_seq > ? AND sync_seq <= ? ORDER BY sync_seq",
                 cursor, maxSeq
-            ) { DeletionDto(uuid = it.getString(1), deletedAt = it.getLong(2)) },
+            ) { DeletionDto(uuid = it.getString(1).orEmpty(), deletedAt = it.getLong(2)) },
             categories = connection.queryList(
                 "SELECT name FROM categories WHERE sync_seq > ? AND sync_seq <= ? ORDER BY sync_seq",
                 cursor, maxSeq
-            ) { it.getString(1) }
+            ) { it.getString(1).orEmpty() }
         )
     }
 
@@ -90,7 +89,7 @@ class SyncService(private val database: Database) {
         } ?: 0L
     }
 
-    private fun applyNotes(connection: Connection, notes: List<NoteDto>, sequence: Sequence): Int {
+    private fun applyNotes(connection: SQLiteDatabase, notes: List<NoteDto>, sequence: Sequence): Int {
         var applied = 0
         for (raw in notes) {
             val note = if (raw.isEncrypted) raw.copy(title = "", content = "") else raw
@@ -141,10 +140,10 @@ class SyncService(private val database: Database) {
         return applied
     }
 
-    private fun storedCreatedTime(connection: Connection, uuid: String): Long? =
+    private fun storedCreatedTime(connection: SQLiteDatabase, uuid: String): Long? =
         connection.query("SELECT created_time FROM notes WHERE uuid = ?", uuid) { it.getLong(1) }
 
-    private fun applyDeletions(connection: Connection, deletions: List<DeletionDto>, sequence: Sequence): Int {
+    private fun applyDeletions(connection: SQLiteDatabase, deletions: List<DeletionDto>, sequence: Sequence): Int {
         var applied = 0
         for (deletion in deletions) {
             val uuid = deletion.uuid.trim()
@@ -173,7 +172,7 @@ class SyncService(private val database: Database) {
         return applied
     }
 
-    private fun applyCategories(connection: Connection, categories: List<String>, sequence: Sequence): Int {
+    private fun applyCategories(connection: SQLiteDatabase, categories: List<String>, sequence: Sequence): Int {
         var applied = 0
         for (raw in categories) {
             val name = raw.trim()
@@ -190,7 +189,7 @@ class SyncService(private val database: Database) {
         return applied
     }
 
-    private fun ensureCategory(connection: Connection, raw: String, sequence: Sequence) {
+    private fun ensureCategory(connection: SQLiteDatabase, raw: String, sequence: Sequence) {
         val name = raw.trim()
         if (name.isEmpty()) return
         val exists = connection.query("SELECT 1 FROM categories WHERE name = ?", name) { true } ?: false
@@ -202,7 +201,7 @@ class SyncService(private val database: Database) {
         }
     }
 
-    private class Sequence(private val connection: Connection) {
+    private class Sequence(private val connection: SQLiteDatabase) {
         private val initial = connection.query(
             "SELECT value FROM meta WHERE key = ?", Database.KEY_SEQ
         ) { it.getString(1)?.toLongOrNull() ?: 0L } ?: 0L
@@ -226,11 +225,11 @@ class SyncService(private val database: Database) {
         }
     }
 
-    private fun ResultSet.readNote(): NoteDto = NoteDto(
-        uuid = getString("uuid"),
-        title = getString("title"),
-        content = getString("content"),
-        category = getString("category"),
+    private fun Row.readNote(): NoteDto = NoteDto(
+        uuid = getString("uuid").orEmpty(),
+        title = getString("title").orEmpty(),
+        content = getString("content").orEmpty(),
+        category = getString("category").orEmpty(),
         createdTime = getLong("created_time"),
         updatedTime = getLong("updated_time"),
         isPinned = getInt("is_pinned") != 0,

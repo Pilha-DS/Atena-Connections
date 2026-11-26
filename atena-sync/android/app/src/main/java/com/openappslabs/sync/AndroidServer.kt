@@ -44,6 +44,7 @@ class AndroidServer(private val context: Context) : AutoCloseable {
 
     private var pairing: PairingService? = null
     private var instances: InstanceRegistry? = null
+    private var lanPresence: LanPresence? = null
 
     val token: String get() = database?.authToken().orEmpty()
     val deviceId: String get() = database?.deviceId().orEmpty()
@@ -70,7 +71,6 @@ class AndroidServer(private val context: Context) : AutoCloseable {
     }
 
     fun start(): String {
-        Class.forName("org.sqldroid.SQLDroidDriver")
         NetworkDetector.bind(context)
         val dataDir = Paths.get(context.filesDir.absolutePath, "atena-sync")
         ensureDir(dataDir)
@@ -148,6 +148,15 @@ class AndroidServer(private val context: Context) : AutoCloseable {
         }
         val client = RemoteSyncClient()
         remote = client
+        val presence = LanPresence(
+            database = db,
+            peers = peerReg,
+            connections = conn,
+            deviceName = config.deviceName,
+            lanPort = config.lanPort,
+            localHost = { lanIpv4HostAndroid(context) }
+        )
+        lanPresence = presence
         val orch = SyncOrchestrator(
             database = db,
             syncService = syncService,
@@ -158,7 +167,8 @@ class AndroidServer(private val context: Context) : AutoCloseable {
             remote = client,
             deviceName = config.deviceName,
             scope = scope,
-            networkKind = { NetworkDetector.current() }
+            networkKind = { NetworkDetector.current() },
+            lanPresence = presence
         )
         orch.start()
         orchestrator = orch
@@ -169,7 +179,10 @@ class AndroidServer(private val context: Context) : AutoCloseable {
             deviceName = config.deviceName,
             lanPort = config.lanPort,
             peers = peerReg,
-            connections = conn
+            connections = conn,
+            onDiscovered = { peer ->
+                presence.remember(peer.deviceId, peer.host, peer.port, peer.deviceName)
+            }
         ).also { it.start() }
 
         loopback = embeddedServer(CIO, port = config.loopbackPort, host = "127.0.0.1") {
@@ -213,6 +226,7 @@ class AndroidServer(private val context: Context) : AutoCloseable {
     override fun close() {
         orchestrator?.stop()
         nsd?.close()
+        lanPresence?.close()
         remote?.close()
         scope.cancel()
         runCatching { loopback?.stop(500, 1000) }
@@ -223,3 +237,28 @@ class AndroidServer(private val context: Context) : AutoCloseable {
         private const val TAG = "AtenaSyncAndroid"
     }
 }
+
+/** Prefer Wi‑Fi IPv4 for hub presence / pairing callbacks. */
+internal fun lanIpv4HostAndroid(context: Context): String? {
+    val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+        ?: return lanIpv4HostFallback()
+    val network = cm.activeNetwork ?: return lanIpv4HostFallback()
+    val props = cm.getLinkProperties(network) ?: return lanIpv4HostFallback()
+    return props.linkAddresses
+        .mapNotNull { it.address }
+        .filterIsInstance<java.net.Inet4Address>()
+        .firstOrNull { !it.isLoopbackAddress && !it.isLinkLocalAddress }
+        ?.hostAddress
+        ?: lanIpv4HostFallback()
+}
+
+private fun lanIpv4HostFallback(): String? =
+    runCatching {
+        java.net.NetworkInterface.getNetworkInterfaces()?.toList()
+            ?.asSequence()
+            ?.filter { it.isUp && !it.isLoopback }
+            ?.flatMap { it.inetAddresses.toList().asSequence() }
+            ?.filterIsInstance<java.net.Inet4Address>()
+            ?.firstOrNull { !it.isLoopbackAddress && !it.isLinkLocalAddress }
+            ?.hostAddress
+    }.getOrNull()

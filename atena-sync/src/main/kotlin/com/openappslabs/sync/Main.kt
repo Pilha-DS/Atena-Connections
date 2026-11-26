@@ -94,6 +94,14 @@ fun main() {
             )
         }
     }
+    val lanPresence = LanPresence(
+        database = database,
+        peers = peers,
+        connections = connections,
+        deviceName = config.deviceName,
+        lanPort = config.lanPort,
+        localHost = { lanIpv4Host() }
+    )
     val orchestrator = SyncOrchestrator(
         database = database,
         syncService = syncService,
@@ -103,7 +111,8 @@ fun main() {
         peers = peers,
         remote = remote,
         deviceName = config.deviceName,
-        scope = scope
+        scope = scope,
+        lanPresence = lanPresence
     )
     orchestrator.start()
 
@@ -115,7 +124,10 @@ fun main() {
             deviceName = config.deviceName,
             lanPort = config.lanPort,
             peers = peers,
-            connections = connections
+            connections = connections,
+            onDiscovered = { peer ->
+                lanPresence.remember(peer.deviceId, peer.host, peer.port, peer.deviceName)
+            }
         ).also { it.start() }
     }
 
@@ -155,6 +167,7 @@ fun main() {
         log.info("shutting down")
         orchestrator.stop()
         mdns?.close()
+        lanPresence.close()
         remote.close()
         scope.cancel()
         runCatching { loopback.stop(1_000, 2_000) }
@@ -188,3 +201,19 @@ fun main() {
 
     Thread.currentThread().join()
 }
+
+/** Prefer real Wi‑Fi/Ethernet IPv4; skip docker/libvirt bridges and loopback. */
+internal fun lanIpv4Host(): String? =
+    runCatching {
+        val virtual = Regex(
+            """^(docker\d*|br-.+|veth.+|virbr\d*|tun\d*|tap\d*|wg\d*|zt.+)$""",
+            RegexOption.IGNORE_CASE
+        )
+        java.net.NetworkInterface.getNetworkInterfaces()?.toList()
+            ?.asSequence()
+            ?.filter { ni -> ni.isUp && !ni.isLoopback && !virtual.matches(ni.name) }
+            ?.flatMap { it.inetAddresses.toList().asSequence() }
+            ?.filterIsInstance<java.net.Inet4Address>()
+            ?.firstOrNull { !it.isLoopbackAddress && !it.isLinkLocalAddress }
+            ?.hostAddress
+    }.getOrNull()

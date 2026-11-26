@@ -16,29 +16,95 @@
 
 package com.openappslabs.sync
 
-import java.sql.Connection
-import java.sql.ResultSet
+import android.database.Cursor
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteStatement
 
-internal fun Connection.execute(sql: String, vararg args: Any?): Int =
-    prepareStatement(sql).use { statement ->
-        args.forEachIndexed { index, value -> statement.setObject(index + 1, value) }
-        statement.executeUpdate()
+/**
+ * Thin helpers over Android's native [SQLiteDatabase].
+ * [Row] uses 1-based indexes to match the JDBC call sites shared with desktop.
+ */
+internal class Row(private val cursor: Cursor) {
+    fun getString(index: Int): String =
+        if (cursor.isNull(index - 1)) "" else cursor.getString(index - 1) ?: ""
+
+    fun getLong(index: Int): Long = cursor.getLong(index - 1)
+
+    fun getInt(index: Int): Int = cursor.getInt(index - 1)
+
+    fun getString(column: String): String {
+        val i = cursor.getColumnIndex(column)
+        if (i < 0 || cursor.isNull(i)) return ""
+        return cursor.getString(i) ?: ""
     }
 
-internal fun <T> Connection.query(sql: String, vararg args: Any?, map: (ResultSet) -> T): T? =
-    prepareStatement(sql).use { statement ->
-        args.forEachIndexed { index, value -> statement.setObject(index + 1, value) }
-        statement.executeQuery().use { result -> if (result.next()) map(result) else null }
+    fun getLong(column: String): Long {
+        val i = cursor.getColumnIndex(column)
+        return if (i < 0 || cursor.isNull(i)) 0L else cursor.getLong(i)
     }
 
-internal fun <T> Connection.queryList(sql: String, vararg args: Any?, map: (ResultSet) -> T): List<T> =
-    prepareStatement(sql).use { statement ->
-        args.forEachIndexed { index, value -> statement.setObject(index + 1, value) }
-        statement.executeQuery().use { result ->
-            buildList {
-                while (result.next()) add(map(result))
-            }
+    fun getInt(column: String): Int {
+        val i = cursor.getColumnIndex(column)
+        return if (i < 0 || cursor.isNull(i)) 0 else cursor.getInt(i)
+    }
+
+    fun getObject(column: String): Any? {
+        val i = cursor.getColumnIndex(column)
+        if (i < 0 || cursor.isNull(i)) return null
+        return when (cursor.getType(i)) {
+            Cursor.FIELD_TYPE_INTEGER -> cursor.getLong(i)
+            Cursor.FIELD_TYPE_FLOAT -> cursor.getDouble(i)
+            Cursor.FIELD_TYPE_STRING -> cursor.getString(i)
+            Cursor.FIELD_TYPE_BLOB -> cursor.getBlob(i)
+            else -> null
+        }
+    }
+}
+
+internal fun SQLiteDatabase.execute(sql: String, vararg args: Any?): Int {
+    compileStatement(sql).use { statement ->
+        bindArgs(statement, args)
+        return statement.executeUpdateDelete()
+    }
+}
+
+internal fun <T> SQLiteDatabase.query(sql: String, vararg args: Any?, map: (Row) -> T): T? {
+    rawQuery(sql, stringArgs(args)).use { cursor ->
+        return if (cursor.moveToFirst()) map(Row(cursor)) else null
+    }
+}
+
+internal fun <T> SQLiteDatabase.queryList(sql: String, vararg args: Any?, map: (Row) -> T): List<T> {
+    rawQuery(sql, stringArgs(args)).use { cursor ->
+        return buildList {
+            while (cursor.moveToNext()) add(map(Row(cursor)))
+        }
+    }
+}
+
+internal fun Boolean.toInt(): Int = if (this) 1 else 0
+
+private fun stringArgs(args: Array<out Any?>): Array<String> =
+    Array(args.size) { i ->
+        when (val value = args[i]) {
+            null -> ""
+            is Boolean -> if (value) "1" else "0"
+            else -> value.toString()
         }
     }
 
-internal fun Boolean.toInt(): Int = if (this) 1 else 0
+private fun bindArgs(statement: SQLiteStatement, args: Array<out Any?>) {
+    args.forEachIndexed { index, value ->
+        val i = index + 1
+        when (value) {
+            null -> statement.bindNull(i)
+            is Boolean -> statement.bindLong(i, if (value) 1L else 0L)
+            is Int -> statement.bindLong(i, value.toLong())
+            is Long -> statement.bindLong(i, value)
+            is Float -> statement.bindDouble(i, value.toDouble())
+            is Double -> statement.bindDouble(i, value)
+            is ByteArray -> statement.bindBlob(i, value)
+            else -> statement.bindString(i, value.toString())
+        }
+    }
+}

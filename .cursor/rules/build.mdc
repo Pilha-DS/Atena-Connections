@@ -1,0 +1,7 @@
+---
+alwaysApply: true
+---
+
+# Regras de builds
+
+- Toda build sendo ou nao de teste deve ficar em uma pasta dentro downloads para facilitar o teste. Para apks:Downloads/atena-apks/ | para outros: Downloads/atena-builds/

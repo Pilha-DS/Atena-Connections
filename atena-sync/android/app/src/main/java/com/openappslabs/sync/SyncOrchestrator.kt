@@ -41,7 +41,8 @@ class SyncOrchestrator(
     private val deviceName: String,
     private val scope: CoroutineScope,
     private val activity: SyncActivity = SyncActivity(),
-    private val networkKind: () -> NetworkKind = { NetworkDetector.current() }
+    private val networkKind: () -> NetworkKind = { NetworkDetector.current() },
+    private val lanPresence: LanPresence? = null
 ) {
     fun activity(): SyncActivity = activity
     private val log = LoggerFactory.getLogger(SyncOrchestrator::class.java)
@@ -52,9 +53,11 @@ class SyncOrchestrator(
         refreshHubLink()
         loopJob = scope.launch(Dispatchers.IO) {
             while (isActive) {
+                runCatching { lanPresence?.refresh() }
+                    .onFailure { log.debug("lan presence refresh failed: {}", it.message) }
                 runCatching { converge() }
                     .onFailure { log.debug("periodic converge failed: {}", it.message) }
-                peers.prune().forEach { peerId ->
+                peers.prune(olderThanMs = 180_000L).forEach { peerId ->
                     connections.remove(ConnectionManager.lanId(peerId))
                 }
                 delay(LAN_PERIOD_MS)
@@ -223,11 +226,21 @@ class SyncOrchestrator(
             connections.recordFailure(link.id)
             return false
         }
+        val token = database.authToken()
+        val reachable = lanPresence?.ping(peer.baseUrl(), token) ?: runCatching {
+            remote.ping(peer.baseUrl(), token)
+        }.getOrDefault(false)
+        if (!reachable) {
+            connections.recordFailure(link.id)
+            log.debug("LAN probe failed for {} at {}", peer.deviceName, peer.baseUrl())
+            return false
+        }
         return try {
             syncJotterLan(link, peer)
             syncAgendaLan(link, peer)
             runCatching { syncAgendaTimersLan(link, peer) }
                 .onFailure { log.debug("LAN agenda-timers skipped: {}", it.message) }
+            lanPresence?.remember(peer.deviceId, peer.host, peer.port, peer.deviceName)
             activity.recordRemote(SyncStreams.JOTTER, "lan", peer.deviceName, ok = true)
             activity.recordRemote(SyncStreams.AGENDA, "lan", peer.deviceName, ok = true)
             activity.recordRemote(SyncStreams.AGENDA_TIMERS, "lan", peer.deviceName, ok = true)
@@ -450,7 +463,7 @@ class SyncOrchestrator(
     }
 
     companion object {
-        const val LAN_PERIOD_MS = 1_000L
+        const val LAN_PERIOD_MS = 10_000L
         const val MAX_ATTEMPTS_PER_TICK = 3
     }
 }

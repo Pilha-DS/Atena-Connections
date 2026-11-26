@@ -16,10 +16,9 @@
 
 package com.openappslabs.sync
 
+import android.database.sqlite.SQLiteDatabase
 import org.slf4j.LoggerFactory
 import java.nio.file.Path
-import java.sql.Connection
-import java.sql.DriverManager
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
@@ -32,8 +31,8 @@ class Database(private val file: Path) {
     private val log = LoggerFactory.getLogger(Database::class.java)
     private val writeLock = ReentrantLock()
 
-    /** One shared JDBC handle — SQLDroid races on every open() with SQLITE_BUSY. */
-    private var shared: Connection? = null
+    /** Single native SQLite handle — avoids SQLDroid SQLITE_BUSY on reopen. */
+    private var shared: SQLiteDatabase? = null
 
     @Volatile
     private var token: String = ""
@@ -46,8 +45,6 @@ class Database(private val file: Path) {
 
     fun init(tokenOverride: String?, deviceIdOverride: String?) {
         ensureDir(file.toAbsolutePath().parent)
-        // Serialize init like every other access — SQLDroid/Android SQLite
-        // rejects concurrent opens with SQLITE_BUSY on PRAGMA journal_mode.
         writeLock.withLock {
             val connection = connLocked()
             createSchema(connection)
@@ -114,6 +111,34 @@ class Database(private val file: Path) {
             pairedCache = current.toSet()
         }
     }
+
+    fun upsertLanEndpoint(deviceId: String, host: String, port: Int, deviceName: String = "") {
+        val id = deviceId.trim()
+        val h = host.trim()
+        if (id.isEmpty() || h.isEmpty() || port <= 0) return
+        write { connection ->
+            connection.execute(
+                "INSERT INTO lan_endpoints(device_id, host, port, device_name, updated_at) VALUES(?,?,?,?,?) " +
+                    "ON CONFLICT(device_id) DO UPDATE SET host = excluded.host, port = excluded.port, " +
+                    "device_name = excluded.device_name, updated_at = excluded.updated_at",
+                id, h, port, deviceName.trim(), System.currentTimeMillis()
+            )
+        }
+    }
+
+    fun listLanEndpoints(): List<LanEndpoint> = read { connection ->
+        connection.queryList(
+            "SELECT device_id, host, port, device_name, updated_at FROM lan_endpoints ORDER BY updated_at DESC"
+        ) {
+            LanEndpoint(
+                deviceId = it.getString(1),
+                host = it.getString(2),
+                port = it.getInt(3),
+                deviceName = it.getString(4),
+                updatedAt = it.getLong(5)
+            )
+        }
+    } ?: emptyList()
 
     fun tokenMatches(provided: String?): Boolean {
         val expected = token
@@ -205,37 +230,33 @@ class Database(private val file: Path) {
         )
     }
 
-    fun <T> read(block: (Connection) -> T): T = writeLock.withLock {
+    fun <T> read(block: (SQLiteDatabase) -> T): T = writeLock.withLock {
         block(connLocked())
     }
 
-    fun <T> write(block: (Connection) -> T): T = writeLock.withLock {
+    fun <T> write(block: (SQLiteDatabase) -> T): T = writeLock.withLock {
         val connection = connLocked()
-        val previous = connection.autoCommit
-        connection.autoCommit = false
+        connection.beginTransaction()
         try {
             val result = block(connection)
-            connection.commit()
+            connection.setTransactionSuccessful()
             result
-        } catch (error: Throwable) {
-            runCatching { connection.rollback() }
-            throw error
         } finally {
-            runCatching { connection.autoCommit = previous }
+            connection.endTransaction()
         }
     }
 
-    /** Caller must hold [writeLock]. Never reopen — SQLDroid races on PRAGMA journal_mode. */
-    private fun connLocked(): Connection {
-        shared?.let { return it }
-        // SQLDroid wraps Android's SQLiteDatabase; xerial JNI is not packaged for ARM.
-        Class.forName("org.sqldroid.SQLDroidDriver")
-        val connection = DriverManager.getConnection("jdbc:sqldroid:${file.toAbsolutePath()}")
-        connection.createStatement().use { statement ->
-            // busy_timeout only — do NOT set journal_mode here; SQLDroid already does on open,
-            // and a second PRAGMA under contention throws SQLITE_BUSY.
-            statement.execute("PRAGMA busy_timeout = 5000")
-        }
+    /** Caller must hold [writeLock]. */
+    private fun connLocked(): SQLiteDatabase {
+        shared?.let { if (it.isOpen) return it }
+        val path = file.toAbsolutePath().toString()
+        val connection = SQLiteDatabase.openDatabase(
+            path,
+            null,
+            SQLiteDatabase.CREATE_IF_NECESSARY or SQLiteDatabase.ENABLE_WRITE_AHEAD_LOGGING
+        )
+        // Android rejects result-returning PRAGMAs on execSQL; rawQuery is required.
+        connection.rawQuery("PRAGMA busy_timeout=5000", null).close()
         shared = connection
         return connection
     }
@@ -247,7 +268,7 @@ class Database(private val file: Path) {
             ?.toSet()
             .orEmpty()
 
-    private fun createSchema(connection: Connection) {
+    private fun createSchema(connection: SQLiteDatabase) {
         val statements = listOf(
             """
             CREATE TABLE IF NOT EXISTS meta (
@@ -393,14 +414,21 @@ class Database(private val file: Path) {
                 delivered INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent(),
-            "CREATE INDEX IF NOT EXISTS index_message_inbox_to ON message_inbox (to_instance_id, created_at)"
+            "CREATE INDEX IF NOT EXISTS index_message_inbox_to ON message_inbox (to_instance_id, created_at)",
+            """
+            CREATE TABLE IF NOT EXISTS lan_endpoints (
+                device_id TEXT PRIMARY KEY,
+                host TEXT NOT NULL,
+                port INTEGER NOT NULL,
+                device_name TEXT NOT NULL DEFAULT '',
+                updated_at INTEGER NOT NULL
+            )
+            """.trimIndent()
         )
-        connection.createStatement().use { statement ->
-            statements.forEach { statement.execute(it) }
-        }
+        statements.forEach { connection.execSQL(it) }
     }
 
-    private fun migratePeerCursors(connection: Connection) {
+    private fun migratePeerCursors(connection: SQLiteDatabase) {
         val legacy = connection.queryList(
             "SELECT peer_id, pull_cursor, push_cursor, updated_at FROM peer_cursors"
         ) {
@@ -424,10 +452,10 @@ class Database(private val file: Path) {
         }
     }
 
-    private fun meta(connection: Connection, key: String): String? =
+    private fun meta(connection: SQLiteDatabase, key: String): String? =
         connection.query("SELECT value FROM meta WHERE key = ?", key) { it.getString(1) }
 
-    private fun setMeta(connection: Connection, key: String, value: String): String {
+    private fun setMeta(connection: SQLiteDatabase, key: String, value: String): String {
         connection.execute(
             "INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             key, value

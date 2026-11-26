@@ -29,7 +29,8 @@ class NsdDiscovery(
     private val deviceName: String,
     private val lanPort: Int,
     private val peers: PeerRegistry,
-    private val connections: ConnectionManager
+    private val connections: ConnectionManager,
+    private val onDiscovered: ((DiscoveredPeer) -> Unit)? = null
 ) : AutoCloseable {
 
     private val nsd = context.getSystemService(Context.NSD_SERVICE) as NsdManager
@@ -121,14 +122,13 @@ class NsdDiscovery(
         val host = serviceInfo.host?.hostAddress ?: return
         val name = attrs["deviceName"]?.toString(Charsets.UTF_8) ?: peerId
         val port = if (serviceInfo.port > 0) serviceInfo.port else lanPort
-        peers.upsert(
-            DiscoveredPeer(
-                deviceId = peerId,
-                deviceName = name,
-                host = host,
-                port = port
-            )
+        val peer = DiscoveredPeer(
+            deviceId = peerId,
+            deviceName = name,
+            host = host,
+            port = port
         )
+        peers.upsert(peer)
         connections.upsert(
             LinkCandidate(
                 id = ConnectionManager.lanId(peerId),
@@ -141,6 +141,7 @@ class NsdDiscovery(
                 batteryImpact = 5
             )
         )
+        onDiscovered?.invoke(peer)
         Log.i(TAG, "peer found: $name at $host:$port")
     }
 

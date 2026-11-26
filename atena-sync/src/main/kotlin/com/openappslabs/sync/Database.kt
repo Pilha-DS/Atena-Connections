@@ -114,6 +114,34 @@ class Database(private val file: Path) {
         }
     }
 
+    fun upsertLanEndpoint(deviceId: String, host: String, port: Int, deviceName: String = "") {
+        val id = deviceId.trim()
+        val h = host.trim()
+        if (id.isEmpty() || h.isEmpty() || port <= 0) return
+        write { connection ->
+            connection.execute(
+                "INSERT INTO lan_endpoints(device_id, host, port, device_name, updated_at) VALUES(?,?,?,?,?) " +
+                    "ON CONFLICT(device_id) DO UPDATE SET host = excluded.host, port = excluded.port, " +
+                    "device_name = excluded.device_name, updated_at = excluded.updated_at",
+                id, h, port, deviceName.trim(), System.currentTimeMillis()
+            )
+        }
+    }
+
+    fun listLanEndpoints(): List<LanEndpoint> = read { connection ->
+        connection.queryList(
+            "SELECT device_id, host, port, device_name, updated_at FROM lan_endpoints ORDER BY updated_at DESC"
+        ) {
+            LanEndpoint(
+                deviceId = it.getString(1),
+                host = it.getString(2),
+                port = it.getInt(3),
+                deviceName = it.getString(4).orEmpty(),
+                updatedAt = it.getLong(5)
+            )
+        }
+    } ?: emptyList()
+
     fun tokenMatches(provided: String?): Boolean {
         val expected = token
         if (provided == null || expected.isEmpty() || provided.length != expected.length) return false
@@ -375,7 +403,16 @@ class Database(private val file: Path) {
                 delivered INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent(),
-            "CREATE INDEX IF NOT EXISTS index_message_inbox_to ON message_inbox (to_instance_id, created_at)"
+            "CREATE INDEX IF NOT EXISTS index_message_inbox_to ON message_inbox (to_instance_id, created_at)",
+            """
+            CREATE TABLE IF NOT EXISTS lan_endpoints (
+                device_id TEXT PRIMARY KEY,
+                host TEXT NOT NULL,
+                port INTEGER NOT NULL,
+                device_name TEXT NOT NULL DEFAULT '',
+                updated_at INTEGER NOT NULL
+            )
+            """.trimIndent()
         )
         connection.createStatement().use { statement ->
             statements.forEach { statement.execute(it) }
