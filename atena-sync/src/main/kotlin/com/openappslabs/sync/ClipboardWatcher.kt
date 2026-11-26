@@ -73,6 +73,10 @@ class ClipboardWatcher(
     private var watchProcess: Process? = null
     private var lastX11Hash = ""
 
+    /** Opt-out for the sensitive-content filter; off by default on purpose. */
+    private val allowSensitive: Boolean =
+        System.getenv("ATENA_CLIPBOARD_ALLOW_SENSITIVE").orEmpty().trim() == "1"
+
     init {
         val wayland = !System.getenv("WAYLAND_DISPLAY").isNullOrBlank()
         val x11 = !System.getenv("DISPLAY").isNullOrBlank()
@@ -209,7 +213,11 @@ class ClipboardWatcher(
                     if (sum != lastX11Hash) {
                         lastX11Hash = sum
                         if (!isSuppressed(sum)) {
-                            publishCaptured(bytes, listOf("text/plain"), "")
+                            if (x11Sensitive()) {
+                                log.debug("clipboard item skipped: marked sensitive")
+                            } else {
+                                publishCaptured(bytes, listOf("text/plain"), "")
+                            }
                         }
                     }
                 }
@@ -236,15 +244,33 @@ class ClipboardWatcher(
             val types = if (Files.exists(meta)) runCatching {
                 Files.readAllLines(meta).filter { it.isNotBlank() }.map { it.trim() }
             }.getOrDefault(emptyList()) else emptyList()
+            val sensitive = isSensitiveTypes(types)
             val bytes = runCatching { Files.readAllBytes(bin) }.getOrNull()
             val original = originalName(bin, types)
             runCatching { Files.deleteIfExists(bin) }
             runCatching { Files.deleteIfExists(meta) }
+            if (sensitive) {
+                // Never store, never send: a password is not clipboard history.
+                log.debug("clipboard item skipped: marked sensitive by the source app")
+                continue
+            }
             if (bytes == null || bytes.isEmpty()) continue
             val sum = hash(bytes)
             if (isSuppressed(sum)) continue
             publishCaptured(bytes, types, original)
         }
+    }
+
+    /**
+     * Password managers flag the clipboard so no other app keeps a copy:
+     * KDE/Plasma advertises `x-kde-passwordManagerHint` with the value `secret`.
+     * The value is not read: an app only publishes that target for this reason,
+     * and one extra `wl-paste` call inside the watch handler can stall capture.
+     * `ATENA_CLIPBOARD_ALLOW_SENSITIVE=1` restores the old behaviour.
+     */
+    private fun isSensitiveTypes(types: List<String>): Boolean {
+        if (allowSensitive) return false
+        return types.any { it.lowercase() in SENSITIVE_TYPES }
     }
 
     /** Turns a captured payload into a stored item and shares it with peers. */
@@ -384,6 +410,22 @@ class ClipboardWatcher(
         return bytes
     }
 
+    /** X11 has no `--watch` companion, so targets are read once per new copy. */
+    private fun x11Sensitive(): Boolean {
+        if (allowSensitive) return false
+        val targets = runCatching {
+            run("timeout", "1", "xclip", "-selection", "clipboard", "-o", "-t", "TARGETS")
+        }.getOrNull()?.toString(Charsets.UTF_8).orEmpty()
+        val declared = targets.lineSequence()
+            .map { it.trim().lowercase() }
+            .any { it in SENSITIVE_TYPES }
+        if (!declared) return false
+        val value = runCatching {
+            run("timeout", "1", "xclip", "-selection", "clipboard", "-o", "-t", SENSITIVE_TARGET)
+        }.getOrNull()?.toString(Charsets.UTF_8)?.trim()?.lowercase().orEmpty()
+        return value.isEmpty() || value == "secret"
+    }
+
     private fun originalName(bin: Path, types: List<String>): String {
         if (types.none { it.equals("text/uri-list", ignoreCase = true) }) return ""
         val text = runCatching { Files.readString(bin) }.getOrNull().orEmpty()
@@ -442,5 +484,15 @@ class ClipboardWatcher(
 
         /** Above this a "file list" is text that happens to mention paths. */
         private const val MAX_FILE_LINES = 50
+
+        /**
+         * Clipboard targets that mean "do not keep or forward this". KDE/Plasma
+         * and KeePassXC both use the `x-kde-passwordManagerHint` name.
+         */
+        private const val SENSITIVE_TARGET = "x-kde-passwordManagerHint"
+        private val SENSITIVE_TYPES = setOf(
+            "x-kde-passwordmanagerhint",
+            "application/x-kde-passwordmanagerhint"
+        )
     }
 }
