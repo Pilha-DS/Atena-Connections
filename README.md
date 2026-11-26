@@ -67,7 +67,7 @@ LICENSE                     # GNU GPL v3.0
 | `agenda/linux-arch-kde` | JDK 21, KDE Plasma 6 (só para o widget) |
 | `jotter/Android` | JDK 17+ (recomendado 21), Android SDK API 36 |
 | `jotter/linux-arch-kde` | JDK 21, KDE Plasma 6 + KWin (só para o widget) |
-| `atena-sync` | JDK 21 |
+| `atena-sync` | JDK 21 (AP privado: `hostapd`, `dnsmasq`, `iw`, `iptables` — ver [atena-sync/README.md](atena-sync/README.md#requisitos)) |
 | `atena-sync/android` | JDK 17+, Android SDK API 35 |
 | `docs` | JDK 21, KDE Plasma 6 (só para o tema seguir a paleta); `kdialog` é opcional e dá o seletor de arquivos nativo do KDE |
 | `server` | JDK 21 **ou** Docker + Docker Compose |
@@ -160,6 +160,9 @@ cd docs && ./gradlew :app:run
 
 # sync local (LAN)
 cd atena-sync && ./install.sh
+
+# sync via AUR (Arch) — pacote em /usr, ativa com atena-sync-setup
+yay -S atena-sync-bin
 
 # hub (fallback internet)
 cd atena-hub && docker compose up -d --build

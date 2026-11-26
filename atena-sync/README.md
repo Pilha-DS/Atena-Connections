@@ -52,14 +52,155 @@ Docs ainda **não** entra neste daemon.
 
 ## Requisitos
 
-- JDK 21+
-- Rede local (mDNS/`avahi` ajuda; desliga com `ATENA_SYNC_DISABLE_MDNS=1`)
+Só o **JDK 21** é obrigatório para o sync em si. O resto é para o AP privado,
+conforto de comando ou build da GUI.
+
+### Obrigatório
+
+| Pacote (Arch) | Para quê | Sem ele |
+| --- | --- | --- |
+| `jdk-openjdk` (21+) | rodar daemon e GUI (o build usa o toolchain 21) | nada sobe |
+
+O Gradle vem pelo Wrapper (`./gradlew`) — não instale `gradle`.
+SQLite, mDNS e HTTP são bibliotecas em JAR dentro do próprio build (nenhum
+`libsqlite`/`avahi` é exigido em runtime).
+
+### Opcional: rede privada (AP do PC)
+
+| Pacote (Arch) | Para quê |
+| --- | --- |
+| `hostapd` | sobe o Wi‑Fi oculto do PC |
+| `dnsmasq` | DHCP + DNS para o celular que entra no AP |
+| `iw` | cria/remove a interface `atena-ap` e descobre o `phy` |
+| `iptables` | NAT e liberação do forward; também detecta regras do `ufw` |
+| `networkmanager` (`nmcli`) | só se o NM estiver ativo: evita ele derrubar a `atena-ap` |
+
+O `ap up` precisa de **root** (interface, `ip_forward`, iptables) e chama
+`sysctl -w net.ipv4.ip_forward=1`. Sem esses pacotes o sync normal continua
+funcionando; só o `ap up` falha, e a mensagem diz qual pacote instalar (nada é
+instalado automaticamente).
+
+### Opcional: build da GUI e integração com o desktop
+
+| Pacote (Arch) | Para quê |
+| --- | --- |
+| `gtk-update-icon-cache`, `update-desktop-database` | cache do ícone e do menu |
+| `libglvnd`, `freetype2`, `fontconfig`, `libx11` | já vêm em desktop KDE; o Compose Desktop precisa para abrir janela |
+
+### Opcional: mDNS entre PCs
+
+| Pacote | Para quê |
+| --- | --- |
+| `avahi` | se já estiver rodando, divide a porta 5353 com o jmDNS embutido |
+
+O discovery não depende do Avahi (o daemon embute `jmdns`), mas a porta UDP
+`5353` precisa estar livre ou compartilhada. Se o mDNS for bloqueado na rede, o
+`LanPresence` (presença no hub + probe TCP) assume. Desligar de vez:
+`ATENA_SYNC_DISABLE_MDNS=1`.
+
+### Instalação dos pacotes
+
+```bash
+sudo pacman -S --needed jdk-openjdk
+# opcional, só para o AP privado
+sudo pacman -S --needed hostapd dnsmasq iw iptables
+```
+
+### Verificar o ambiente
+
+O instalador sabe conferir tudo (não instala nada; sai ≠ 0 se faltar o obrigatório):
+
+```bash
+cd atena-sync
+./install.sh --check
+```
+
+Saída típica:
+
+```text
+==> Obrigatório
+  ok    java 21.0.12.1
+==> Opcional: rede privada (AP do PC)
+  ok    hostapd
+  ok    dnsmasq
+  ok    iw
+  ok    iptables
+  ok    nmcli
+```
+
+Checagem manual, se preferir:
+
+```bash
+for c in java hostapd dnsmasq iw iptables; do
+  printf '%-10s' "$c"
+  command -v "$c" >/dev/null && echo ok || echo falta
+done
+java -version
+```
+
+## Compilar
+
+Cada pasta tem build próprio; rode de dentro dela.
+
+```bash
+cd atena-sync
+
+./gradlew build        # compila + testes
+./gradlew test         # só os testes
+./gradlew installDist  # binário em build/install/atena-sync/bin/atena-sync
+```
+
+GUI KDE:
+
+```bash
+cd atena-sync/linux-arch-kde
+
+./gradlew :app:createDistributable
+# saída: app/build/compose/binaries/main/app/atena-sync-ui/
+```
+
+Rodar sem instalar (desenvolvimento):
+
+```bash
+cd atena-sync && ./gradlew run
+```
+
+## O que vem no binário (e o que não vem)
+
+Nada pede instalação no meio do build. O que sai do `./gradlew` é autocontido no
+que é biblioteca, e **não** embute ferramenta de sistema.
+
+| Item | Daemon (`installDist`) | GUI (`createDistributable`) |
+| --- | --- | --- |
+| Tamanho | ~31 MB (`bin/` + `lib/`) | ~145 MB |
+| Bibliotecas (Ktor, kotlinx, jmdns, SQLite…) | sim, JARs em `lib/` | sim |
+| `libsqlitejdbc.so` | **dentro** do JAR, para Linux x86_64/aarch64/arm/riscv64/ppc64 | idem |
+| Runtime Java | **não** — usa o `java` do sistema (21+) | **sim** — `lib/runtime/` (~85 MB, jpackage) |
+| `hostapd`/`dnsmasq`/`iw`/`iptables` | **não** | **não** |
+
+Consequências práticas:
+
+- o daemon precisa de `java` 21 no `PATH` (ou `JAVA_HOME`); a GUI não precisa,
+  porque leva o próprio runtime;
+- `ap up` executa `ip`, `iw`, `hostapd`, `dnsmasq`, `iptables` e `sysctl` como
+  **processos externos**, com root. Não são embutidos de propósito: precisam
+  casar com o kernel/driver da máquina e são pacotes da distro (o
+  `hostapd`/`dnsmasq` mudam de comportamento entre versões);
+- faltando ferramenta, o `ap up` **não** instala nada — falha dizendo o pacote:
+
+```text
+AP não subiu: faltam ferramentas do sistema: hostapd — instale com:
+  sudo pacman -S --needed hostapd
+```
+
+- o sync normal (LAN + hub, sem AP) não usa nenhuma delas.
 
 ## Instalar (Linux)
 
 ```bash
 cd atena-sync
-./install.sh
+./install.sh --check            # confere dependências (não instala)
+./install.sh                    # build + install + autostart
 ```
 
 ```bash
@@ -74,6 +215,83 @@ Dados: `~/.local/share/atena-sync/`. Daemon: `~/.local/opt/atena-sync/`.
 
 A GUI tem três menus (estilo KDE): **Dashboard** (gráfico de syncs), **Sync**
 (dispositivos linkados, pedidos, token manual, transportes) e **Apps**.
+
+### Arch Linux (AUR)
+
+Dois pacotes; ambos instalam daemon, GUI, unit de usuário e atalhos em `/usr`:
+
+| Pacote | O que faz |
+| --- | --- |
+| `atena-sync-bin` | baixa o tarball pronto do release |
+| `atena-sync` | compila do tag com o cache offline do Gradle |
+
+```bash
+yay -S atena-sync-bin       # ou: paru -S atena-sync-bin
+atena-sync-setup            # habilita/suba o daemon do usuário
+```
+
+O `atena-sync-setup` existe porque o `pacman` roda como root e não consegue
+`systemctl --user`. Ele confere o Java, habilita `atena-sync.service`, espera o
+`/health` e mostra o token.
+
+```bash
+atena-sync --version                              # versão instalada
+systemctl --user status atena-sync                # estado do daemon
+sudo /usr/bin/atena-sync ap up --peer <deviceId>  # AP privado (root)
+```
+
+Quem já usava `./install.sh` deve rodar `./install.sh uninstall` antes: dois
+daemons disputam as portas 18765/18766. O `install.sh` agora se recusa a rodar
+com o pacote instalado.
+
+Detalhes de empacotamento (PKGBUILD, release, limitações) em
+[`packaging/README.md`](packaging/README.md).
+
+## Usar
+
+O `install.sh` já sobe o daemon e registra o autostart. Comandos do dia a dia:
+
+```bash
+# está de pé?
+curl -s http://127.0.0.1:18765/health
+
+# token + URL para apontar os apps
+curl -s http://127.0.0.1:18765/v1/setup
+
+# links disponíveis e auditoria → / ← (use o token do /v1/setup)
+curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:18765/v1/links
+
+# subir/derrubar o AP privado do PC (root; sudo não acha ~/.local/bin)
+sudo "$HOME/.local/bin/atena-sync" ap up --peer <deviceId-do-celular>
+sudo "$HOME/.local/bin/atena-sync" ap down
+atena-sync ap status
+```
+
+| Endereço | Uso |
+| --- | --- |
+| `http://127.0.0.1:18765` | apps locais (loopback) |
+| `http://<ip-do-pc>:18766` | peers na LAN/AP |
+| `~/.local/share/atena-sync/` | SQLite, logs (`daemon.log`), leases do AP |
+| `~/.local/opt/atena-sync/` | binário do daemon |
+| `~/.local/opt/atena-sync-ui/` | GUI |
+
+Rodando pela GUI:
+
+```bash
+atena-sync-ui
+```
+
+Reiniciar depois de atualizar:
+
+```bash
+cd atena-sync && ./install.sh
+```
+
+Log quando algo não sobe:
+
+```bash
+tail -f ~/.local/share/atena-sync/daemon.log
+```
 
 ## Pareamento (LAN, sem colar token)
 
@@ -118,8 +336,11 @@ Contrato do **bus universal** (instances/markers/eventos/messaging): ver
 | `POST /api/v1/sync` | Bearer | **Sync Adapter** push+pull jotter |
 | `POST /api/v1/tools/agenda/sync` | Bearer | **Sync Adapter** agenda |
 | `POST /api/v1/tools/agenda/timers/sync` | Bearer | **Sync Adapter** timers |
-| `GET /v1/links` | Bearer | canais ranqueados |
+| `GET /v1/links` | Bearer | canais ranqueados + auditoria `→`/`←` |
 | `GET /v1/peers` | Bearer | peers mDNS |
+| `POST /v1/peer/probe` | Bearer | prova ida **e** volta (peer chama de volta) |
+| `GET /v1/ap` | loopback livre; LAN com Bearer | SSID/PSK derivados + `link` de conexão (`psk`/`link` só loopback) |
+| `POST /v1/ap/up` `/down` | só loopback, root | sobe/derruba o AP privado |
 | `GET`/`PUT /v1/hub` | Bearer | fallback internet |
 | `GET`/`PUT /v1/transports` | Bearer (PUT só loopback) | toggles de transporte |
 | `POST`/`GET`/`DELETE /v1/instances…` | Bearer (escrita só loopback) | register / list / markers |
@@ -130,6 +351,72 @@ Contrato do **bus universal** (instances/markers/eventos/messaging): ver
 | `POST /v1/bus/send` `/broadcast` | Bearer, só loopback | envio opaco |
 | `GET /v1/bus/inbox` `POST /ack` | Bearer, só loopback | subscribe/pull |
 | `POST /v1/bus/deliver` | Bearer | entrega peer→peer na LAN |
+
+## Rede privada (SSID único, sem digitar senha)
+
+O PC hospeda um Wi‑Fi concorrente (AP + STA no mesmo rádio) com NAT para a
+internet que ele já usa. Nome e senha são **derivados** do token de pareamento e
+dos dois `deviceId` (HKDF/HMAC-SHA256): os dois lados chegam no mesmo
+`atena-xxxxxx` + senha WPA3/SAE, e nada precisa ser digitado.
+
+```bash
+# no PC (precisa root; hostapd + dnsmasq + iw)
+sudo "$HOME/.local/bin/atena-sync" ap up --peer <deviceId-do-celular>
+sudo "$HOME/.local/bin/atena-sync" ap down
+atena-sync ap show --peer <deviceId-do-celular>
+atena-sync ap status
+```
+
+No celular: **Sync → Dispositivos → “Conectar sem senha”**. O app registra uma
+`WifiNetworkSuggestion` oculta com WPA3-SAE; o Android pede uma autorização única
+e depois entra sozinho.
+
+### Link de conexão (`atena-sync://join`)
+
+`GET /v1/ap` devolve um `link` pronto (só loopback, porque carrega o token):
+
+```
+atena-sync://join?ssid=atena-xxxxxx&psk=…&token=…&host=10.42.0.1&port=18766
+```
+
+A GUI mostra o link no painel “Rede privada” com **Copiar link**. No celular,
+abrir o link adota o token de pareamento e registra o AP oculto na mesma hora —
+sem digitar senha. **Trate o link como senha:** quem tiver ele entra no par.
+
+### LAN ou AP: quem decide é a medição
+
+Os dois caminhos ficam no mesmo degrau da escada (custo local zero), então a
+escolha por peer é feita em runtime pelo **goodput medido** em cada direção
+(`directions.*.bytesPerSec`, mínimo entre `→` e `←`), depois latência e
+estabilidade. O caminho mais rápido vence na hora; se ele falhar, o outro assume
+no mesmo tick. A descoberta no AP não depende de mDNS: o PC lê os leases do
+`dnsmasq` e o celular sonda o gateway (`10.42.0.1`), ambos via `/health`
+(`ApPeerProbe`), criando o link `ap:<deviceId>`.
+
+Limites:
+
+- o rádio precisa aceitar AP+STA no **mesmo canal**; canal DFS (5 GHz 52–64,
+  100–144) não sobe AP no `mt7921` — o comando recusa com mensagem clara;
+- Android não consegue hospedar esse AP (SDK não expõe SSID/senha), então o PC
+  é o anfitrião e o celular o cliente;
+- o AP **não** sobe sozinho no boot: rode `atena-sync ap up` depois de conectar o PC
+  na rede; `ap down` remove interface, NAT e regras de firewall.
+
+## Auditoria ida/volta
+
+Cada hop remoto registra as duas direções por link/transporte:
+
+| Campo | Significado |
+| --- | --- |
+| `directions.outbound` `→` | daqui para o peer (alcance + bytes/itens enviados) |
+| `directions.inbound` `←` | do peer para cá (confirmado pelo probe reverso) |
+| `ok` | a última tentativa daquela direção funcionou |
+| `latencyMs` / `bytes` / `items` / `failures` | métricas acumuladas |
+| `bytesPerSec` | goodput suavizado daquela direção (B/s) |
+
+O probe (`POST /v1/peer/probe`) manda o peer **chamar de volta**; firewall
+assimétrico (saída liberada, entrada bloqueada) aparece como `← sem retorno` em
+vez de passar despercebido. A GUI e o app mostram `→`/`←` por dispositivo.
 
 ## Variáveis
 
@@ -144,6 +431,7 @@ Contrato do **bus universal** (instances/markers/eventos/messaging): ver
 | `ATENA_SYNC_DEVICE_NAME` | hostname | nome no mDNS |
 | `ATENA_SYNC_DISABLE_MDNS` | off | desliga discovery |
 | `ATENA_SYNC_TRANSPORTS` | `lan,hub_wifi` | bootstrap dos toggles |
+| `ATENA_AP_COUNTRY` | `BR` | `country_code` do hostapd (AP privado) |
 
 ## Android
 
