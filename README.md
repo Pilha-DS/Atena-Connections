@@ -9,7 +9,7 @@ qualquer um deles sem tocar nos outros.
 | [`agenda/`](agenda) | **Agenda** | Calendário (fork do [Fossify Calendar](https://github.com/FossifyOrg/Calendar)) com port Linux e widget do KDE | Kotlin, Jetpack Compose, Compose Desktop |
 | [`jotter/`](jotter) | **Jotter / Atena Notes** | App de notas offline-first (Android + port Linux com widget do KDE) | Kotlin, Jetpack Compose, Room, Compose Desktop |
 | [`docs/`](docs) | **Docs** | Biblioteca de documentos sobre a árvore real de arquivos — busca no nome e no conteúdo (OCR), etiquetas hierárquicas, recentes, favoritos e pastas (inclusive as vazias), importar arquivos do PC para o `init`, criar pastas e subpastas pela janela, pasta sugerida por IA (Ollama local ou DeepSeek; o movimento só acontece com confirmação) e a caixa de entrada `init/`, sempre criada e recriada, onde a IA sugere pasta e etiqueta e cria só o que você confirmar | Kotlin, Compose Desktop, Room |
-| [`atena-sync/`](atena-sync) | **Atena Sync** | Daemon local + GUI Compose (Dashboard/Sync/Apps); LAN + hub; apps em `127.0.0.1:18765` | Kotlin, Ktor, SQLite, Compose |
+| [`atena-sync/`](atena-sync) | **Atena Sync** | Daemon local + GUI Compose (Dashboard/Sync/Clipboard/Apps); LAN + AP privado + hub; clipboard PC↔celular; apps em `127.0.0.1:18765` | Kotlin, Ktor, SQLite, Compose |
 | [`atena-hub/`](atena-hub) | **Atena Hub** | Fallback de internet: sync das notas + armazenamento universal + admin (`/admin`) | Kotlin, Ktor, SQLite, Docker |
 | [`vicinae/`](vicinae) | **@Search** | Launcher de desktop (fork do [Vicinae](https://vicinae.com)), versionado em repositório próprio | C++23, Qt 6, QML |
 | [`logseq/`](logseq/README.atena.md) | **Logseq (Atena)** | Base do app de gerenciamento de projetos (fork do [Logseq](https://github.com/logseq/logseq) DB 2.x), com build próprio | ClojureScript, Electron, Node 24 |
@@ -59,6 +59,10 @@ scripts/                    # instalador Linux, guarda de CPU e assinatura dos A
 LICENSE                     # GNU GPL v3.0
 ```
 
+O teclado que envia o clipboard do celular é um fork do HeliBoard mantido em
+repositório próprio ([`Pilha-DS/atena-keyboard`](https://github.com/Pilha-DS/atena-keyboard));
+ele não entra no build deste monorepo.
+
 ## Requisitos
 
 | Projeto | Para buildar |
@@ -67,7 +71,7 @@ LICENSE                     # GNU GPL v3.0
 | `agenda/linux-arch-kde` | JDK 21, KDE Plasma 6 (só para o widget) |
 | `jotter/Android` | JDK 17+ (recomendado 21), Android SDK API 36 |
 | `jotter/linux-arch-kde` | JDK 21, KDE Plasma 6 + KWin (só para o widget) |
-| `atena-sync` | JDK 21 (AP privado: `hostapd`, `dnsmasq`, `iw`, `iptables` — ver [atena-sync/README.md](atena-sync/README.md#requisitos)) |
+| `atena-sync` | JDK 21, `wl-clipboard` ou `xclip` (AP privado: `hostapd`, `dnsmasq`, `iw`, `iptables` — ver [atena-sync/README.md](atena-sync/README.md#requisitos)) |
 | `atena-sync/android` | JDK 17+, Android SDK API 35 |
 | `docs` | JDK 21, KDE Plasma 6 (só para o tema seguir a paleta); `kdialog` é opcional e dá o seletor de arquivos nativo do KDE |
 | `server` | JDK 21 **ou** Docker + Docker Compose |

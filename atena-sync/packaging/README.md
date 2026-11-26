@@ -42,6 +42,32 @@ Dois caminhos cobrem isso:
 - `atena-sync-setup` faz o mesmo manualmente, mostra o token e o que falta
   instalar para o AP privado.
 
+## Clipboard PC ↔ celular
+
+O daemon observa a área de transferência e replica texto, imagem e arquivo entre
+PC e Android. O pacote já traz a dependência obrigatória:
+
+| Dependência | Tipo | Para quê |
+| --- | --- | --- |
+| `wl-clipboard` | `depends` | ler/escrever o clipboard em Wayland |
+| `xclip` | `optdepends` | ler/escrever o clipboard em sessão X11 |
+
+Sem display (`WAYLAND_DISPLAY`/`DISPLAY` vazio) o daemon sobe normalmente e só
+não inicia o clipboard — servidor headless não quebra. Teto por item, histórico
+e pausa são controlados por ambiente (tabela completa em
+[`../README.md`](../README.md#variáveis)):
+
+| Variável | Padrão | Para quê |
+| --- | --- | --- |
+| `ATENA_SYNC_CLIPBOARD` | `1` | liga/desliga o clipboard |
+| `ATENA_SYNC_CLIPBOARD_MAX_BYTES` | `26214400` | teto por item (acima disso só o metadado) |
+| `ATENA_SYNC_CLIPBOARD_HISTORY` | `200` | itens mantidos no SQLite |
+| `ATENA_SYNC_CLIPBOARD_AUTOAPPLY` | `1` | aplicar no clipboard local o que chega do par |
+
+Blobs ficam em `~/.local/share/atena-sync/blobs/<sha256>` (dedupe automático) e
+o GC mantém no máximo 500 MiB. O teclado que envia do Android é um APK separado
+(`atena-keyboard`, fork do HeliBoard) e não entra no pacote.
+
 ## Gerar os assets de release
 
 ```bash

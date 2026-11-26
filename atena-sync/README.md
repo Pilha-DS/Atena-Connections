@@ -50,6 +50,39 @@ Bootstrap opcional: `ATENA_SYNC_TRANSPORTS=lan,hub_wifi`.
 
 Docs ainda **não** entra neste daemon.
 
+## Clipboard (texto, imagem e arquivo)
+
+Compartilhar a área de transferência entre PC e celular, nos dois sentidos.
+
+| Direção | Como funciona | Depende de |
+| --- | --- | --- |
+| PC → celular | o daemon observa o clipboard local e envia; o app aplica | `wl-clipboard` (Wayland) ou `xclip` (X11) |
+| celular → PC | o teclado **Atena** (fork do HeliBoard) lê o clipboard com o teclado em uso e publica | app do teclado |
+
+O Android 10+ bloqueia leitura de clipboard em segundo plano para apps
+comuns; o **IME em uso** é isento. Por isso a leitura no celular acontece no
+teclado, e a escrita chega pelo app/serviço do celular.
+
+| Item | Rota |
+| --- | --- |
+| puxar novidades (`since` = sequência) | `GET /v1/clipboard` |
+| publicar item | `POST /v1/clipboard/publish` |
+| marcar como aplicado | `POST /v1/clipboard/applied?itemId=` |
+| estado + pausa | `GET /v1/clipboard/state`, `PUT /v1/clipboard/pause` |
+| reaplicar / limpar (só loopback) | `POST /v1/clipboard/reapply?itemId=`, `POST /v1/clipboard/clear` |
+| binário (imagem/arquivo) | `POST /v1/blobs` (`X-Atena-Sha256`), `GET /v1/blobs/{sha256}` |
+
+Binários vão por blob endereçado por `sha256` em `<data_dir>/blobs/`: copiar a
+mesma imagem duas vezes não gasta rede nem disco. Acima do teto, o item chega
+como **aviso** (nome + tamanho), sem os bytes.
+
+O daemon **não inicia** o clipboard sem display (`WAYLAND_DISPLAY`/`DISPLAY`
+vazio): servidor headless continua subindo normalmente.
+
+**Senhas.** Não há como detectar de forma confiável um gerenciador de senhas.
+O painel **Clipboard** da GUI tem um botão de pausa global — pause antes de
+copiar uma senha.
+
 ## Requisitos
 
 Só o **JDK 21** é obrigatório para o sync em si. O resto é para o AP privado,
@@ -60,6 +93,7 @@ conforto de comando ou build da GUI.
 | Pacote (Arch) | Para quê | Sem ele |
 | --- | --- | --- |
 | `jdk-openjdk` (21+) | rodar daemon e GUI (o build usa o toolchain 21) | nada sobe |
+| `wl-clipboard` (Wayland) **ou** `xclip` (X11) | ler/escrever a área de transferência | sync de arquivos/apps funciona; clipboard fica inerte |
 
 O Gradle vem pelo Wrapper (`./gradlew`) — não instale `gradle`.
 SQLite, mDNS e HTTP são bibliotecas em JAR dentro do próprio build (nenhum
@@ -431,6 +465,10 @@ vez de passar despercebido. A GUI e o app mostram `→`/`←` por dispositivo.
 | `ATENA_SYNC_DEVICE_NAME` | hostname | nome no mDNS |
 | `ATENA_SYNC_DISABLE_MDNS` | off | desliga discovery |
 | `ATENA_SYNC_TRANSPORTS` | `lan,hub_wifi` | bootstrap dos toggles |
+| `ATENA_SYNC_CLIPBOARD` | `1` | liga/desliga o clipboard; `0` desliga |
+| `ATENA_SYNC_CLIPBOARD_MAX_BYTES` | `26214400` (25 MiB) | teto por item; acima disso só o metadado |
+| `ATENA_SYNC_CLIPBOARD_HISTORY` | `200` | itens mantidos no SQLite |
+| `ATENA_SYNC_CLIPBOARD_AUTOAPPLY` | `1` | escrever no clipboard local o que chega do par |
 | `ATENA_AP_COUNTRY` | `BR` | `country_code` do hostapd (AP privado) |
 
 ## Android
@@ -455,6 +493,32 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 6. No PC abra a GUI (**Atena Sync**): em **Sync → Dispositivos** deve aparecer o celular;
    canal preferido `lan · …`.
 7. Crie uma nota num lado → **Sincronizar agora** no outro.
+
+### Teclado Atena (celular → PC)
+
+A leitura do clipboard no Android acontece no teclado, que é um fork do
+[HeliBoard](https://github.com/HeliBorg/HeliBoard) v4.2 (GPL-3.0, créditos e
+licença do projeto original preservados) mantido em repositório separado:
+[`Pilha-DS/atena-keyboard`](https://github.com/Pilha-DS/atena-keyboard). Ele não
+faz parte do build deste monorepo.
+
+- Fala apenas com `127.0.0.1:18765`, então o app **Atena Sync** precisa estar
+  rodando no celular; o token vem de `/v1/setup` (chamada de loopback), sem tela
+  de configuração.
+- Com o teclado em uso, cada texto copiado é publicado em
+  `/v1/clipboard/publish` e aparece no PC.
+- O painel de clipboard do teclado ganha uma faixa **Atena** com os últimos
+  textos vindos do PC; tocar cola.
+- Só texto: imagem e arquivo saem pelo share sheet do app de sync.
+
+```bash
+git clone git@github.com:Pilha-DS/atena-keyboard.git
+cd atena-keyboard
+./gradlew :app:assembleRelease
+adb install -r app/build/outputs/apk/release/HeliBoard_4.2-release.apk
+```
+
+Depois ative o teclado em **Configurações → Sistema → Teclados**.
 
 ## O que não entra nesta fase
 
