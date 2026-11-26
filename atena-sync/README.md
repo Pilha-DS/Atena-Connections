@@ -482,6 +482,28 @@ cd atena-sync/android
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
+### Depois de reiniciar o celular
+
+O serviço volta sozinho: o `BootReceiver` reage a `BOOT_COMPLETED` (e a
+`MY_PACKAGE_REPLACED`, para sobreviver a uma atualização). Dois pontos:
+
+- **Só depois do primeiro desbloqueio.** O Android entrega `BOOT_COMPLETED`
+  após o usuário desbloquear; até lá o sync não sobe.
+- **O tipo do serviço é `specialUse`, não `dataSync`.** Desde o Android 15 um
+  `dataSync` não pode ser iniciado a partir de `BOOT_COMPLETED`, e ainda tem
+  teto de 6 h por 24 h — o clipboard morreria no meio do dia.
+
+Em ROMs Oppo/OnePlus (ColorOS/OxygenOS) o sistema pode vetar a inicialização:
+
+| Ajuste | Onde |
+| --- | --- |
+| inicialização automática | Configurações → Apps → Atena Sync → **Permitir inicialização automática** |
+| bateria sem restrição | Configurações → Apps → Atena Sync → Bateria → **Sem restrições** |
+
+Com o app em `allowlist` de bateria, o Android também o mantém fora do Doze.
+Se o serviço sumir do log, abra o app uma vez: ele religa e o `BootReceiver`
+volta a disparar.
+
 ### Teste LAN com o PC
 
 1. PC e celular na **mesma Wi‑Fi**.
