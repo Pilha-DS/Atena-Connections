@@ -76,6 +76,12 @@ Binários vão por blob endereçado por `sha256` em `<data_dir>/blobs/`: copiar 
 mesma imagem duas vezes não gasta rede nem disco. Acima do teto, o item chega
 como **aviso** (nome + tamanho), sem os bytes.
 
+Arquivo recebido no PC é salvo em `~/Downloads/atena-recebidos/` e o clipboard
+passa a oferecer esse arquivo (`text/uri-list`), para anexar ou arrastar em
+qualquer app. Em campo de texto puro (chat, editor, barra de endereço) o
+destino não aceita binário e mostra só o caminho — é limite do app, não do
+sync. Sem `~/Downloads`, o arquivo fica em `<data_dir>/clipboard-out/`.
+
 O daemon **não inicia** o clipboard sem display (`WAYLAND_DISPLAY`/`DISPLAY`
 vazio): servidor headless continua subindo normalmente.
 

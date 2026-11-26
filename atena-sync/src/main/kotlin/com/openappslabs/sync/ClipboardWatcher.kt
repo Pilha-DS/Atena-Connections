@@ -54,6 +54,16 @@ class ClipboardWatcher(
 
     private val spool: Path = dataDir.resolve("clipboard-spool")
     private val runtimeDir: Path = dataDir.resolve("clipboard-out")
+
+    /**
+     * Where files pulled from a peer are written. The operator has to be able to attach or drag
+     * them, and the daemon spool is hidden, so they land in `~/Downloads/atena-recebidos`.
+     * Systems without `~/Downloads` keep the old spool behaviour.
+     */
+    private val receivedDir: Path = run {
+        val downloads = Paths.get(System.getProperty("user.home"), "Downloads")
+        if (Files.isDirectory(downloads)) downloads.resolve("atena-recebidos") else runtimeDir
+    }
     private val applied = LinkedHashMap<String, Long>()
     private val backend: Backend
 
@@ -314,8 +324,8 @@ class ClipboardWatcher(
     /** A file copy arrives as a uri-list; the first readable file becomes a blob. */
     private fun writeFilesClipboard(item: ClipboardItemDto): Boolean {
         val file = item.blobId.takeIf { it.isNotBlank() }?.let { blobs.path(it) } ?: return false
-        val target = runtimeDir.resolve(item.fileName.ifBlank { "atena-clipboard" })
-        Files.createDirectories(runtimeDir)
+        val target = receivedDir.resolve(item.fileName.ifBlank { "atena-clipboard" })
+        Files.createDirectories(receivedDir)
         Files.copy(file, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
         val uri = target.toUri().toString()
         return writeClipboard(uri.toByteArray(Charsets.UTF_8), "text/uri-list")
