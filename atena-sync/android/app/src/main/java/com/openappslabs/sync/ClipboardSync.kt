@@ -120,9 +120,12 @@ class ClipboardSync(
             for (item in body.items) {
                 if (item.originDeviceId == ownId) continue
                 val local = ensureLocalBlob(base, item) ?: continue
-                if (!local.applied) {
-                    val applied = applier?.applyRemote(local) ?: false
-                    if (applied) clipboard.markApplied(local.itemId)
+                // Register the pulled item locally first: the history and
+                // markApplied below only see rows that exist in this database.
+                val recorded = clipboard.publish(local).item
+                if (!recorded.applied && config.clipboardAutoApply) {
+                    val applied = applier?.applyRemote(recorded) ?: false
+                    if (applied) clipboard.markApplied(recorded.itemId)
                 }
             }
             if (body.nextSince > since) cursors[peer.deviceId] = body.nextSince

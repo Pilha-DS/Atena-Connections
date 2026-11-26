@@ -702,6 +702,14 @@ fun Application.configureSyncApi(
             // peer is already there and forwarding it would echo forever.
             if (response.stored && response.item.originDeviceId == database.deviceId()) {
                 onClipboardPublished?.invoke(response.item)
+            } else if (response.stored && clipboardApplier != null && config.clipboardAutoApply) {
+                // A peer pushed this item. Apply it right away instead of
+                // waiting for the pull loop: the peer may not be able to reach
+                // us back (firewall, NAT, AP isolation) while the push itself
+                // already arrived.
+                val applied = runCatching { clipboardApplier.applyRemote(response.item) }
+                    .getOrDefault(false)
+                if (applied) service.markApplied(response.item.itemId)
             }
             call.respond(response)
         }
