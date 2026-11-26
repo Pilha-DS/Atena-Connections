@@ -36,9 +36,10 @@ import java.nio.file.StandardCopyOption
 /**
  * Puts an item that arrived from the PC into the Android clipboard.
  *
- * Text is trivial. Binaries are copied to the app cache and shared as a
- * `content://` URI through [FileProvider], because a `file://` URI in a
- * ClipData throws on API 24+. Pasting another app then grants it read access.
+ * Text is trivial. Binaries are staged as a `content://` URI backed by
+ * MediaStore, whose URIs any app can open; the FileProvider cache copy is only
+ * the fallback. WhatsApp and similar apps reject a foreign provider URI and show
+ * "algo de errado com este arquivo", which is why MediaStore comes first.
  *
  * Notifications are sent from a background service, so on Android 13+ they
  * silently vanish until the user grants POST_NOTIFICATIONS; the clip itself
@@ -49,23 +50,25 @@ class AndroidClipboardApplier(
     private val blobs: BlobStore
 ) : ClipboardApplier {
 
-    /** `name:size` of files already exported, so reapplying does not duplicate. */
-    private val exportedFiles = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    /** `name:size` -> exported URI, so reapplying the same item does not duplicate. */
+    private val exportedUris = java.util.Collections.synchronizedMap(
+        mutableMapOf<String, android.net.Uri>()
+    )
 
     override fun applyRemote(item: ClipboardItemDto): Boolean {
         if (item.skipped) return false
         val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             ?: return false
+        var staged: android.net.Uri? = null
         val clip = runCatching {
             when (item.kind) {
                 ClipboardService.KIND_TEXT -> ClipData.newPlainText("Atena", item.text)
                 else -> {
                     val file = item.blobId.takeIf { it.isNotBlank() }?.let { blobs.path(it) }
                         ?: return false
-                    val copy = stage(file, item.fileName)
-                    val uri = FileProvider.getUriForFile(
-                        context, "${context.packageName}.fileprovider", copy
-                    )
+                    val mime = item.mimeType.ifBlank { "application/octet-stream" }
+                    val uri = stage(file, item.fileName, mime)
+                    staged = uri
                     ClipData.newUri(context.contentResolver, item.fileName.ifBlank { "Atena" }, uri)
                 }
             }
@@ -77,71 +80,103 @@ class AndroidClipboardApplier(
             Log.w(TAG, "setPrimaryClip refused: ${it.message}")
             return false
         }
-        notify(item)
+        Log.d(TAG, "clipboard <- ${item.kind} via ${staged ?: "text"}")
+        notify(item, staged)
         return true
     }
 
     /**
-     * Cache copy keeps the original blob addressable by the GC and is what the
-     * clipboard points at (FileProvider). A second copy lands in
-     * `Downloads/atena-recebidos` so the operator can attach or open it later;
-     * MediaStore is used on API 29+, app-specific storage below that.
+     * Copies into the cache (the original blob may be collected) and exports to
+     * MediaStore when possible, so the clipboard carries a URI that survives and
+     * that other apps accept.
      */
-    private fun stage(source: java.nio.file.Path, name: String): java.io.File {
+    private fun stage(
+        source: java.nio.file.Path,
+        name: String,
+        mime: String
+    ): android.net.Uri {
         val dir = java.io.File(context.cacheDir, "atena-clip").apply { mkdirs() }
         val target = java.io.File(dir, name.ifBlank { "atena-clipboard" })
         Files.copy(source, target.toPath(), StandardCopyOption.REPLACE_EXISTING)
-        runCatching { exportToDownloads(target, target.name) }
-            .onFailure { Log.w(TAG, "could not export ${target.name} to Downloads: ${it.message}") }
-        return target
+        val exported = runCatching { exportToMediaStore(target, mime) }
+            .onFailure { Log.w(TAG, "could not export ${target.name}: ${it.message}") }
+            .getOrNull()
+        return exported ?: FileProvider.getUriForFile(
+            context, "${context.packageName}.fileprovider", target
+        )
     }
 
-    private fun exportToDownloads(file: java.io.File, name: String) {
-        // Two applies of the same item race each other: the first row is still
-        // IS_PENDING and invisible to the query below, so remember it here too.
-        val key = "$name:${file.length()}"
-        if (!exportedFiles.add(key)) return
-        val result = runCatching { writeToDownloads(file, name) }
-        if (result.isFailure) exportedFiles.remove(key)
-        result.getOrThrow()
-    }
-
-    private fun writeToDownloads(file: java.io.File, name: String) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val resolver = context.contentResolver
-            // Reapplying the same item (e.g. after a restart) must not create "(1)" copies.
-            resolver.query(
-                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                arrayOf(MediaStore.Downloads.SIZE),
-                "${MediaStore.Downloads.DISPLAY_NAME}=? AND ${MediaStore.Downloads.SIZE}=?",
-                arrayOf(name, file.length().toString()),
-                null
-            )?.use { if (it.moveToFirst()) return }
-            val values = ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, name)
-                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/atena-recebidos")
-                put(MediaStore.Downloads.IS_PENDING, 1)
-            }
-            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                ?: throw java.io.IOException("MediaStore refused $name")
+    /** Images land in Pictures/atena-recebidos, everything else in Downloads. */
+    private fun exportToMediaStore(file: java.io.File, mime: String): android.net.Uri? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val key = "${file.name}:${file.length()}"
+        exportedUris[key]?.let { return it }
+        val resolver = context.contentResolver
+        val images = mime.startsWith("image/")
+        val collection = if (images) {
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        } else {
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        }
+        existingUri(collection, file.name, file.length())?.let {
+            exportedUris[key] = it
+            return it
+        }
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, file.name)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            put(
+                MediaStore.MediaColumns.RELATIVE_PATH,
+                if (images) {
+                    "${Environment.DIRECTORY_PICTURES}/atena-recebidos"
+                } else {
+                    "${Environment.DIRECTORY_DOWNLOADS}/atena-recebidos"
+                }
+            )
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(collection, values) ?: return null
+        val written = runCatching {
             resolver.openOutputStream(uri)?.use { output ->
                 file.inputStream().use { it.copyTo(output) }
-            } ?: throw java.io.IOException("MediaStore gave no stream for $name")
+            } ?: throw java.io.IOException("MediaStore gave no stream for ${file.name}")
             resolver.update(
                 uri,
-                ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) },
+                ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
                 null,
                 null
             )
-            return
+        }.getOrElse {
+            Log.w(TAG, "MediaStore insert failed for ${file.name}: ${it.message}")
+            runCatching { resolver.delete(uri, null, null) }
+            return null
         }
-        val downloads = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-            ?: return
-        val dir = java.io.File(downloads, "atena-recebidos").apply { mkdirs() }
-        Files.copy(file.toPath(), java.io.File(dir, name).toPath(), StandardCopyOption.REPLACE_EXISTING)
+        check(written > 0) { "MediaStore did not confirm ${file.name}" }
+        exportedUris[key] = uri
+        return uri
     }
 
-    private fun notify(item: ClipboardItemDto) {
+    private fun existingUri(
+        collection: android.net.Uri,
+        name: String,
+        size: Long
+    ): android.net.Uri? = runCatching {
+        context.contentResolver.query(
+            collection,
+            arrayOf(MediaStore.MediaColumns._ID),
+            "${MediaStore.MediaColumns.DISPLAY_NAME}=? AND ${MediaStore.MediaColumns.SIZE}=?",
+            arrayOf(name, size.toString()),
+            null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                android.content.ContentUris.withAppendedId(collection, cursor.getLong(0))
+            } else {
+                null
+            }
+        }
+    }.getOrNull()
+
+    private fun notify(item: ClipboardItemDto, uri: android.net.Uri? = null) {
         runCatching {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -157,18 +192,38 @@ class AndroidClipboardApplier(
             )
             val preview = when (item.kind) {
                 ClipboardService.KIND_TEXT -> item.text.take(120)
-                ClipboardService.KIND_IMAGE -> "imagem copiada"
+                ClipboardService.KIND_IMAGE -> item.fileName.ifBlank { "imagem copiada" }
                 else -> item.fileName.ifBlank { "arquivo copiado" }
             }
-            val notification = NotificationCompat.Builder(context, CHANNEL)
+            val builder = NotificationCompat.Builder(context, CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_menu_edit)
                 .setContentTitle("Copiado do ${item.originName.ifBlank { "PC" }}")
                 .setContentText(preview)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(preview))
                 .setContentIntent(open)
                 .setAutoCancel(true)
-                .build()
-            manager.notify(CLIP_NOTIFICATION_ID, notification)
+            // A file cannot be pasted into every app; sharing it is the way out.
+            if (uri != null) {
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = item.mimeType.ifBlank { "application/octet-stream" }
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                val chooser = Intent.createChooser(send, "Enviar arquivo").apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                builder.addAction(
+                    android.R.drawable.ic_menu_share,
+                    "Compartilhar",
+                    PendingIntent.getActivity(
+                        context,
+                        1,
+                        chooser,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    )
+                )
+            }
+            manager.notify(CLIP_NOTIFICATION_ID, builder.build())
         }.onFailure { Log.d(TAG, "clipboard notification skipped: ${it.message}") }
     }
 

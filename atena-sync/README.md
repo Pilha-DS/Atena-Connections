@@ -543,6 +543,14 @@ Dois caminhos cobrem isso:
 | --- | --- |
 | PC → celular | copiar o arquivo (Dolphin etc.) já transfere o **arquivo**, não o caminho: o watcher vê o `text/uri-list`, lê o arquivo do disco e manda por blob |
 | celular → PC | copie o arquivo e **abra o Atena Sync**: ao voltar ao primeiro plano o app lê o clipboard (URI incluído) e envia; a aba **Clipboard** tem o botão **Enviar clipboard agora** |
+
+No celular o arquivo recebido vai para `Pictures/atena-recebidos` (imagem) ou
+`Download/atena-recebidos` (resto) e o clipboard aponta para o
+`content://media/...` dessa cópia, não para um `FileProvider` do app: WhatsApp e
+outros apps recusam URI de outro app e mostram "algo de errado com este
+arquivo". A notificação tem o botão **Compartilhar**, que abre o share sheet
+com o arquivo — colar um `.zip`/`.csv` no campo de texto não é suportado pelo
+app de destino, compartilhar é.
 | celular → PC (arquivo específico) | **Compartilhar** no gerenciador/galeria → **Atena Sync** |
 
 Android 10+ só deixa o app em primeiro plano ler o clipboard; não existe leitura
