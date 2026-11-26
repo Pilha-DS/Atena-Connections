@@ -35,6 +35,12 @@ data class PairOffer(
     val fromDeviceName: String = "",
     val fromHost: String = "",
     val fromPort: Int = 0,
+    /**
+     * One-time secret chosen by the requester. The acceptor echoes it back, so
+     * a pending acceptance is only released to whoever opened the request —
+     * the device id alone is public in mDNS and must not be enough.
+     */
+    val secret: String = "",
     val at: Long = System.currentTimeMillis()
 )
 
@@ -42,7 +48,9 @@ data class PairOffer(
 data class PairComplete(
     val fromDeviceId: String = "",
     val fromDeviceName: String = "",
-    val token: String = ""
+    val token: String = "",
+    /** Echo of [PairOffer.secret]; blank only for peers that predate it. */
+    val secret: String = ""
 )
 
 @Serializable
@@ -143,6 +151,7 @@ class PairingService(
             fromDeviceName = deviceName,
             fromHost = localIpv4Toward(peer.host).orEmpty(),
             fromPort = lanPort,
+            secret = newToken(),
             at = System.currentTimeMillis()
         )
         outgoing[peer.deviceId] = offer
@@ -190,10 +199,17 @@ class PairingService(
         val complete = PairComplete(
             fromDeviceId = database.deviceId(),
             fromDeviceName = deviceName,
-            token = database.authToken()
+            token = database.authToken(),
+            secret = offer.secret.trim()
         )
         // Publish first so the requester can pull even if push is firewalled.
-        acceptedPending[id] = complete
+        // Peers that predate the secret cannot be served this way: without it,
+        // anyone watching mDNS could claim the acceptance and steal the token.
+        if (complete.secret.length >= MIN_SECRET_LENGTH) {
+            acceptedPending[id] = complete
+        } else {
+            log.warn("pair offer from {} has no secret — pull disabled (update the peer)", id)
+        }
         inbox.remove(id)
         database.addPairedDevice(id)
         database.upsertLanEndpoint(id, host, port, offer.fromDeviceName)
@@ -238,17 +254,31 @@ class PairingService(
         if (id.isEmpty() || complete.token.trim().length < 8) {
             return PairActionResponse(ok = false, message = "complete inválido")
         }
-        if (outgoing.remove(id) == null) {
-            return PairActionResponse(ok = false, message = "sem pedido pendente para este peer")
+        val pending = outgoing[id]
+            ?: return PairActionResponse(ok = false, message = "sem pedido pendente para este peer")
+        // The push is unauthenticated (anyone on the LAN can post here), so the
+        // one-time secret we invented for this offer is what proves the acceptor
+        // is answering our request and not replaying someone else's.
+        if (!secretMatches(pending.secret, complete.secret)) {
+            log.warn("pair complete from {} rejected: secret mismatch", id)
+            return PairActionResponse(ok = false, message = "segredo de pareamento inválido")
         }
+        outgoing.remove(id)
         applySharedToken(id, complete)
         return PairActionResponse(ok = true, message = "pareado com ${complete.fromDeviceName.ifBlank { id }}")
     }
 
-    /** Requester pulls acceptance published by the peer (firewall-safe). */
-    fun pullAcceptance(requesterDeviceId: String): PairComplete? {
+    /**
+     * Requester pulls acceptance published by the peer (firewall-safe).
+     *
+     * The device id travels in mDNS, so it cannot be the only proof: without the
+     * matching secret any LAN host could ask first and walk away with the token.
+     */
+    fun pullAcceptance(requesterDeviceId: String, secret: String): PairComplete? {
         val id = requesterDeviceId.trim()
         if (id.isEmpty()) return null
+        val pending = acceptedPending[id] ?: return null
+        if (!secretMatches(pending.secret, secret)) return null
         return acceptedPending.remove(id)
     }
 
@@ -257,12 +287,16 @@ class PairingService(
     private fun watchAcceptance(peer: DiscoveredPeer) {
         val peerId = peer.deviceId
         val myId = database.deviceId()
+        val secret = outgoing[peerId]?.secret.orEmpty()
+        if (secret.length < MIN_SECRET_LENGTH) return
         scope.launch(Dispatchers.IO) {
             repeat(PULL_ATTEMPTS) {
                 if (!outgoing.containsKey(peerId)) return@launch
                 val live = peers.get(peerId) ?: peer
                 val complete = runCatching {
-                    val response = http.get("${live.baseUrl()}/v1/pair/pull?deviceId=$myId") {
+                    val response = http.get(
+                        "${live.baseUrl()}/v1/pair/pull?deviceId=$myId&secret=$secret"
+                    ) {
                         timeout { requestTimeoutMillis = 4_000 }
                     }
                     if (response.status == HttpStatusCode.OK) {
@@ -291,6 +325,16 @@ class PairingService(
         onTokenAdopted?.invoke(complete.token)
         events.emit("pair.completed", """{"deviceId":"$peerId","fromDeviceName":"${complete.fromDeviceName}"}""")
         log.info("paired with {} — adopted shared token", complete.fromDeviceName.ifBlank { peerId })
+    }
+
+    /** Constant-time comparison, so a wrong guess cannot be timed out digit by digit. */
+    private fun secretMatches(expected: String, provided: String): Boolean {
+        val a = expected.trim()
+        val b = provided.trim()
+        if (a.length < MIN_SECRET_LENGTH || a.length != b.length) return false
+        var diff = 0
+        for (i in a.indices) diff = diff or (a[i].code xor b[i].code)
+        return diff == 0
     }
 
     /**
@@ -331,6 +375,9 @@ class PairingService(
     companion object {
         private const val PULL_ATTEMPTS = 60
         private const val PULL_INTERVAL_MS = 2_000L
+
+        /** Below this a "secret" is guessing range; 16 hex chars = 64 bits. */
+        private const val MIN_SECRET_LENGTH = 16
 
         private val VIRTUAL_IFACE =
             Regex("""^(docker\d*|br-.+|veth.+|virbr\d*|tun\d*|tap\d*|wg\d*|zt.+)$""", RegexOption.IGNORE_CASE)

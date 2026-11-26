@@ -201,9 +201,15 @@ fun Application.configureSyncApi(
         }
 
         // Firewall-safe: requester pulls acceptance published by the peer.
+        // The secret is mandatory; `deviceId` alone is public in mDNS.
         get("/v1/pair/pull") {
             val deviceId = call.request.queryParameters["deviceId"].orEmpty()
-            val complete = pairing.pullAcceptance(deviceId)
+            val secret = call.request.queryParameters["secret"].orEmpty()
+            if (secret.isBlank()) {
+                call.respond(HttpStatusCode.BadRequest, ErrorResponse("pairing secret required"))
+                return@get
+            }
+            val complete = pairing.pullAcceptance(deviceId, secret)
             if (complete == null) {
                 call.respond(HttpStatusCode.NoContent)
             } else {
