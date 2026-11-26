@@ -77,6 +77,12 @@ Binários vão por blob endereçado por `sha256` em `<data_dir>/blobs/`: copiar 
 mesma imagem duas vezes não gasta rede nem disco. Acima do teto, o item chega
 como **aviso** (nome + tamanho), sem os bytes.
 
+Conteúdo marcado como sensível pelo app de origem não sincroniza: o gerenciador
+de senhas anuncia o alvo `x-kde-passwordManagerHint` e o daemon descarta o item
+antes de guardar ou enviar, no Wayland (lista de tipos) e no X11 (`TARGETS`).
+`ATENA_CLIPBOARD_ALLOW_SENSITIVE=1` desliga esse filtro (não recomendado: senha
+iria para o histórico e para o celular).
+
 Arquivo recebido no PC é salvo em `~/Downloads/atena-recebidos/` e o clipboard
 passa a oferecer esse arquivo (`text/uri-list`), para anexar ou arrastar em
 qualquer app. Em campo de texto puro (chat, editor, barra de endereço) o
@@ -357,6 +363,32 @@ Log quando algo não sobe:
 tail -f ~/.local/share/atena-sync/daemon.log
 ```
 
+## Segurança
+
+O que existe hoje, sem promessa além disso:
+
+| Item | Estado |
+| --- | --- |
+| token | 128 bits, `Authorization: Bearer`, comparação em tempo constante; toda rota de dado exige |
+| LAN (Wi‑Fi/Ethernet) | **HTTP sem TLS** — a confidencialidade é a da sua rede |
+| AP privado | **WPA3‑SAE** (fallback WPA2), SSID oculto, PMF, PSK derivada do token |
+| Hub | **HTTPS** com certificado validado; o servidor do hub vê o conteúdo em claro |
+| pareamento | secret de uso único no `/v1/pair/pull`; sem ele, o `deviceId` do mDNS não entrega token |
+| clipboard sensível | item marcado como `secret` não é guardado nem enviado |
+| em repouso | `atena-sync.db`, blobs e histórico **sem criptografia** |
+
+Consequências práticas:
+
+- Rede de casa com WPA2 é aceitável **se** você confia em todos os aparelhos
+  dela: em WPA2‑PSK qualquer cliente que saiba a senha consegue ler o tráfego
+  dos outros e capturar o bearer token.
+- Wi‑Fi pública, hotel, coworking: use o **AP privado** (WPA3) ou o **hub**
+  (HTTPS). Não deixe o LAN em HTTP exposto nesses lugares.
+- Quem tem o token tem o daemon: notas, clipboard, arquivos e pareamento.
+  Para trocar: `curl -X PUT http://127.0.0.1:18765/v1/token -H 'Content-Type: application/json' -d '{"token":"NOVO_TOKEN"}'`.
+  Jotter e Agenda releem o token do daemon sozinhos no próximo ciclo.
+- Não há E2EE: no hub, o operador do servidor lê o conteúdo.
+
 ## Pareamento (LAN, sem colar token)
 
 1. PC e celular na **mesma Wi‑Fi**, com Atena Sync aberto nos dois.
@@ -377,7 +409,7 @@ API (loopback, exceto `offer`/`complete`/`pull` na LAN):
 | `POST /v1/pair/reject` | Recusar |
 | `POST /v1/pair/offer` | peer→peer (LAN) |
 | `POST /v1/pair/complete` | peer→peer com token compartilhado |
-| `GET /v1/pair/pull?deviceId=` | requester busca aceite (se firewall bloquear push) |
+| `GET /v1/pair/pull?deviceId=&secret=` | requester busca aceite (se firewall bloquear push); o `secret` é obrigatório |
 | `GET /v1/sync-history` | amostras in-memory para o gráfico do Dashboard |
 | `PUT /v1/token` | trocar token (só loopback) |
 
