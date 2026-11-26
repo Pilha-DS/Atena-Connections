@@ -17,11 +17,13 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-enum class MasterSection { Dashboard, Sync, Apps }
+enum class MasterSection { Dashboard, Sync, Clipboard, Apps }
 
 enum class DashboardTab { Overview }
 
 enum class SyncTab { Devices, Requests, Manual, Transports }
+
+enum class ClipboardTab { History }
 
 enum class AppsTab { Connected, Streams }
 
@@ -32,6 +34,7 @@ class SyncUiState(
     var master by mutableStateOf(MasterSection.Dashboard)
     var dashboardTab by mutableStateOf(DashboardTab.Overview)
     var syncTab by mutableStateOf(SyncTab.Devices)
+    var clipboardTab by mutableStateOf(ClipboardTab.History)
     var appsTab by mutableStateOf(AppsTab.Connected)
 
     var status by mutableStateOf(StatusResponse())
@@ -49,6 +52,10 @@ class SyncUiState(
     var hub by mutableStateOf(HubConfigResponse())
         private set
     var ap by mutableStateOf(ApInfoResponse())
+        private set
+    var clipboardItems by mutableStateOf(ClipboardItemsResponse())
+        private set
+    var clipboardState by mutableStateOf(ClipboardStateResponse())
         private set
     /** Paired device whose derived AP credentials we are showing. */
     var apPeerId by mutableStateOf("")
@@ -99,6 +106,10 @@ class SyncUiState(
                 val apPeer = apPeerId.ifBlank { pair.pairedDevices.firstOrNull()?.deviceId.orEmpty() }
                 apPeerId = apPeer
                 ap = runCatching { api.ap(apPeer) }.getOrDefault(ApInfoResponse())
+                clipboardItems = runCatching { api.clipboard(0L, 200) }
+                    .getOrDefault(ClipboardItemsResponse())
+                clipboardState = runCatching { api.clipboardState() }
+                    .getOrDefault(ClipboardStateResponse())
                 daemonOnline = true
                 errorMessage = null
             }.onFailure {
@@ -163,6 +174,27 @@ class SyncUiState(
             ok = hub.configured || hubUrlDraft.isBlank(),
             message = if (hub.configured) "hub configurado" else "hub limpo / incompleto"
         )
+    }
+
+    fun setClipboardPaused(paused: Boolean) = runAction {
+        clipboardState = api.setClipboardPaused(paused)
+        PairActionResponse(
+            ok = clipboardState.paused == paused,
+            message = if (paused) "clipboard pausado" else "clipboard ativo"
+        )
+    }
+
+    fun reapplyClipboard(itemId: String) = runAction {
+        val result = api.reapplyClipboard(itemId)
+        PairActionResponse(
+            ok = result.applied,
+            message = if (result.applied) "item reaplicado" else "não foi possível reaplicar"
+        )
+    }
+
+    fun clearClipboard() = runAction {
+        val result = api.clearClipboard()
+        PairActionResponse(ok = result.ok, message = "histórico limpo")
     }
 
     private fun runAction(block: () -> PairActionResponse) {

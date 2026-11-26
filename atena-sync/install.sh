@@ -36,6 +36,10 @@ Installs $APP_ID daemon to ~/.local/opt/$APP_ID and GUI to ~/.local/opt/$UI_APP_
 
 A rede privada (SSID derivado do pareamento) usa hostapd + dnsmasq e root:
   sudo pacman -S --needed hostapd dnsmasq iw iptables
+
+O clipboard PC <-> celular usa wl-clipboard (Wayland) ou xclip (X11):
+  sudo pacman -S --needed wl-clipboard   # Wayland
+  sudo pacman -S --needed xclip         # X11
   sudo "\$HOME/.local/bin/$APP_ID" ap up --peer <deviceId>
 EOF
 }
@@ -74,6 +78,24 @@ check_env() {
         echo "  ok    nmcli"
     else
         echo "  aviso nmcli ausente (regras do NetworkManager são puladas)"
+    fi
+
+    echo
+    echo "==> Clipboard (PC <-> celular)"
+    if [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
+        if command -v wl-paste >/dev/null 2>&1 && command -v wl-copy >/dev/null 2>&1; then
+            echo "  ok    wl-clipboard (Wayland)"
+        else
+            echo "  aviso wl-clipboard ausente (sudo pacman -S --needed wl-clipboard)"
+        fi
+    elif [[ -n "${DISPLAY:-}" ]]; then
+        if command -v xclip >/dev/null 2>&1; then
+            echo "  ok    xclip (X11)"
+        else
+            echo "  aviso xclip ausente (sudo pacman -S --needed xclip)"
+        fi
+    else
+        echo "  aviso sem display: clipboard inerte neste ambiente"
     fi
 
     echo

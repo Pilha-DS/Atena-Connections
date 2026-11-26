@@ -39,6 +39,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -91,6 +92,7 @@ fun SyncUiApp() {
                 when (state.master) {
                     MasterSection.Dashboard -> DashboardPane(state)
                     MasterSection.Sync -> SyncPane(state)
+                    MasterSection.Clipboard -> ClipboardPane(state)
                     MasterSection.Apps -> AppsPane(state)
                 }
             }
@@ -125,6 +127,7 @@ private fun MasterSidebar(state: SyncUiState) {
             val label = when (section) {
                 MasterSection.Dashboard -> "Dashboard"
                 MasterSection.Sync -> "Sync"
+                MasterSection.Clipboard -> "Clipboard"
                 MasterSection.Apps -> "Apps"
             }
             val interaction = remember { MutableInteractionSource() }
@@ -176,6 +179,9 @@ private fun SubmenuBar(state: SyncUiState) {
             "Manual" to { state.syncTab = SyncTab.Manual },
             "Transportes" to { state.syncTab = SyncTab.Transports }
         )
+        MasterSection.Clipboard -> listOf(
+            "Histórico" to { state.clipboardTab = ClipboardTab.History }
+        )
         MasterSection.Apps -> listOf(
             "Conectados" to { state.appsTab = AppsTab.Connected },
             "Streams" to { state.appsTab = AppsTab.Streams }
@@ -184,6 +190,7 @@ private fun SubmenuBar(state: SyncUiState) {
     val selectedIndex = when (state.master) {
         MasterSection.Dashboard -> 0
         MasterSection.Sync -> state.syncTab.ordinal
+        MasterSection.Clipboard -> state.clipboardTab.ordinal
         MasterSection.Apps -> state.appsTab.ordinal
     }
     Row(
@@ -700,6 +707,131 @@ private fun SyncTransports(state: SyncUiState) {
             ) { Text("Salvar hub") }
         }
     }
+}
+
+/**
+ * Clipboard history shared with the phone. The pause switch is the only
+ * protection against a password manager copy leaving the machine, so it sits
+ * at the top and is never hidden behind a dialog.
+ */
+@Composable
+private fun ClipboardPane(state: SyncUiState) {
+    val kde = LocalKdeColors.current
+    val cs = state.clipboardState
+    SectionTitle("Clipboard")
+    Text(
+        if (!cs.enabled) {
+            "Clipboard desligado neste daemon (ATENA_SYNC_CLIPBOARD=0)."
+        } else {
+            "${cs.items} itens · ${humanBytes(cs.bytes)} · teto ${humanBytes(cs.maxBytes)} por item · " +
+                "histórico ${cs.history}"
+        },
+        style = MaterialTheme.typography.bodyMedium,
+        color = kde.muted
+    )
+    Spacer(Modifier.height(12.dp))
+    SettingsPanel {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    if (cs.paused) "Pausado" else "Sincronizando",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = if (cs.paused) kde.negative else kde.foreground
+                )
+                Text(
+                    if (cs.paused) {
+                        "Nada entra nem sai. Use antes de copiar uma senha."
+                    } else {
+                        "Texto, imagem e arquivo copiados aqui chegam no celular."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = kde.muted
+                )
+            }
+            Switch(
+                checked = cs.paused,
+                onCheckedChange = { state.setClipboardPaused(it) },
+                enabled = cs.enabled && !state.busy,
+                colors = SwitchDefaults.colors(
+                    checkedTrackColor = kde.negative,
+                    checkedThumbColor = Color.White,
+                    uncheckedTrackColor = kde.surfaceVariant,
+                    uncheckedThumbColor = kde.muted
+                )
+            )
+        }
+        PanelDivider()
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(onClick = { state.clearClipboard() }, enabled = !state.busy, shape = SideRadius) {
+                Text("Limpar histórico")
+            }
+        }
+    }
+    Spacer(Modifier.height(20.dp))
+    SectionTitle("Histórico")
+    SettingsPanel {
+        val items = state.clipboardItems.items.asReversed()
+        if (items.isEmpty()) {
+            EmptyHint("Nada copiado ainda. Copie um texto no PC ou compartilhe algo do celular.")
+        } else {
+            items.forEachIndexed { i, item ->
+                if (i > 0) PanelDivider()
+                ClipboardRow(item) { state.reapplyClipboard(item.itemId) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ClipboardRow(item: ClipboardItemDto, onReapply: () -> Unit) {
+    val kde = LocalKdeColors.current
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            val title = when (item.kind) {
+                "image" -> "Imagem · ${item.fileName.ifBlank { "clipboard" }}"
+                "files" -> "Arquivo · ${item.fileName.ifBlank { "arquivo" }}"
+                else -> item.text.lineSequence().firstOrNull().orEmpty().take(90)
+                    .ifBlank { "(vazio)" }
+            }
+            Text(
+                if (item.skipped) "$title · grande demais" else title,
+                style = MaterialTheme.typography.titleMedium,
+                color = kde.foreground
+            )
+            Text(
+                buildString {
+                    append(kindLabel(item.kind))
+                    append(" · ")
+                    append(item.originName.ifBlank { item.originDeviceId.take(8) })
+                    append(" · ")
+                    append(fmt(item.createdAt))
+                    if (item.sizeBytes > 0) {
+                        append(" · ")
+                        append(humanBytes(item.sizeBytes))
+                    }
+                    if (item.applied) append(" · aplicado")
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = kde.muted
+            )
+        }
+        TextButton(onClick = onReapply, enabled = !item.skipped) { Text("Reaplicar") }
+    }
+}
+
+private fun kindLabel(kind: String): String = when (kind) {
+    "image" -> "imagem"
+    "files" -> "arquivo"
+    else -> "texto"
 }
 
 @Composable

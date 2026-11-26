@@ -43,6 +43,9 @@ class AndroidServer(private val context: Context) : AutoCloseable {
 
     private var peers: PeerRegistry? = null
     private var config: Config? = null
+    private var clipboardService: ClipboardService? = null
+    private var clipboardSync: ClipboardSync? = null
+    private var blobStore: BlobStore? = null
 
     private var pairing: PairingService? = null
     private var instances: InstanceRegistry? = null
@@ -55,6 +58,9 @@ class AndroidServer(private val context: Context) : AutoCloseable {
     fun orchestrator(): SyncOrchestrator? = orchestrator
     fun pairing(): PairingService? = pairing
     fun instances(): InstanceRegistry? = instances
+    fun clipboard(): ClipboardService? = clipboardService
+    fun clipboardSync(): ClipboardSync? = clipboardSync
+    fun blobs(): BlobStore? = blobStore
 
     fun statusSnapshot(): StatusResponse? {
         val db = database ?: return null
@@ -116,6 +122,29 @@ class AndroidServer(private val context: Context) : AutoCloseable {
             onTokenAdopted = { token -> PairingPrefs.saveToken(context, token) }
         )
         pairing = pairingService
+        // Clipboard: the applier writes into the Android clipboard; the sync
+        // pulls what the PC copied. Reading the phone clipboard happens in the
+        // IME, where Android still permits it.
+        val blobs = BlobStore(config.dataDir)
+        blobStore = blobs
+        val clipboard = ClipboardService(
+            database = db,
+            blobs = blobs,
+            events = events,
+            maxBytes = config.clipboardMaxBytes,
+            history = config.clipboardHistory
+        )
+        clipboardService = clipboard
+        val applier = AndroidClipboardApplier(context, blobs)
+        clipboardSync = ClipboardSync(
+            database = db,
+            peers = peerReg,
+            clipboard = clipboard,
+            blobs = blobs,
+            applier = applier,
+            config = config,
+            scope = scope
+        )
         val remoteInstances = RemoteInstanceClient(db, instances, scope)
         peerReg.listener = object : PeerListener {
             override fun onPeerConnected(peer: DiscoveredPeer) {
@@ -217,6 +246,10 @@ class AndroidServer(private val context: Context) : AutoCloseable {
                 events = events,
                 pairing = pairingService,
                 probe = peerProbe,
+                clipboard = clipboard,
+                blobStore = blobs,
+                clipboardApplier = applier,
+                onClipboardPublished = { item -> clipboardSync?.publishToPeers(item) },
                 networkKind = { NetworkDetector.current() }
             )
         }.also { it.start(wait = false) }
@@ -235,10 +268,15 @@ class AndroidServer(private val context: Context) : AutoCloseable {
                 events = events,
                 pairing = pairingService,
                 probe = peerProbe,
+                clipboard = clipboard,
+                blobStore = blobs,
+                clipboardApplier = applier,
+                onClipboardPublished = { item -> clipboardSync?.publishToPeers(item) },
                 networkKind = { NetworkDetector.current() }
             )
         }.also { it.start(wait = false) }
 
+        clipboardSync?.start()
         Log.i(TAG, "Atena Sync listening loopback=${config.loopbackPort} lan=${config.lanPort}")
         return db.authToken()
     }

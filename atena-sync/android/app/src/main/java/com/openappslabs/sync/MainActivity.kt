@@ -43,7 +43,7 @@ import java.util.Locale
  * Desktop-parity console: sidebar Dashboard / Sync / Apps + horizontal submenus.
  */
 class MainActivity : Activity() {
-    private enum class Master { Dashboard, Sync, Apps }
+    private enum class Master { Dashboard, Sync, Clipboard, Apps }
     private enum class SyncTab { Devices, Requests, Manual, Transports }
     private enum class AppsTab { Connected, Streams }
 
@@ -68,6 +68,8 @@ class MainActivity : Activity() {
     private var lastPair: PairStatusResponse? = null
     private var lastHistory: List<SyncHistorySample> = emptyList()
     private var lastInstances: List<InstanceDto> = emptyList()
+    private var lastClipboardItems: List<ClipboardItemDto> = emptyList()
+    private var lastClipboardState: ClipboardStateResponse = ClipboardStateResponse()
     private var hubUrlDraft: String = ""
     private var hubTokenDraft: String = ""
     private var manualTokenDraft: String = ""
@@ -184,12 +186,91 @@ class MainActivity : Activity() {
             }
 
         handleJoinLink(intent)
+        handleShare(intent)
     }
 
     override fun onNewIntent(intent: android.content.Intent?) {
         super.onNewIntent(intent)
         handleJoinLink(intent)
+        handleShare(intent)
     }
+
+    /**
+     * Share sheet: `ACTION_SEND` from any app publishes straight to the PC.
+     * Text goes inline; images and files are stored as a blob first, so the
+     * other side never receives a dangling reference.
+     */
+    private fun handleShare(intent: android.content.Intent?) {
+        if (intent?.action != android.content.Intent.ACTION_SEND) return
+        val server = SyncApp.serverOrNull() ?: run {
+            toast("Servidor ainda subindo; tente de novo")
+            return
+        }
+        val clipboard = server.clipboard() ?: return
+        val type = intent.type.orEmpty().ifBlank { "text/plain" }
+        val maxBytes = clipboard.stats().maxBytes
+
+        if (type.startsWith("text/")) {
+            val text = intent.getStringExtra(android.content.Intent.EXTRA_TEXT) ?: return
+            val item = ClipboardItemDto(kind = ClipboardService.KIND_TEXT, text = text, mimeType = type)
+            publishShared(server, item)
+            return
+        }
+
+        val uri = intent.clipData?.getItemAt(0)?.uri
+            ?: @Suppress("DEPRECATION") (intent.getParcelableExtra(android.content.Intent.EXTRA_STREAM) as? android.net.Uri)
+            ?: return
+        val bytes = runCatching {
+            contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        }.getOrNull() ?: run { toast("Não consegui ler o arquivo"); return }
+        val name = queryFileName(uri) ?: "atena-share"
+
+        if (bytes.size.toLong() > maxBytes) {
+            publishShared(
+                server,
+                ClipboardItemDto(
+                    kind = if (type.startsWith("image/")) ClipboardService.KIND_IMAGE else ClipboardService.KIND_FILES,
+                    fileName = name,
+                    mimeType = type,
+                    sizeBytes = bytes.size.toLong(),
+                    skipped = true
+                )
+            )
+            return
+        }
+        val blobId = server.blobs()?.put(bytes)?.getOrNull()
+        if (blobId == null) {
+            toast("Falha ao guardar o arquivo")
+            return
+        }
+        publishShared(
+            server,
+            ClipboardItemDto(
+                kind = if (type.startsWith("image/")) ClipboardService.KIND_IMAGE else ClipboardService.KIND_FILES,
+                blobId = blobId,
+                fileName = name,
+                mimeType = type,
+                sizeBytes = bytes.size.toLong()
+            )
+        )
+    }
+
+    private fun publishShared(server: AndroidServer, item: ClipboardItemDto) {
+        val response = server.clipboard()?.publish(item) ?: return
+        if (response.stored) {
+            server.clipboardSync()?.publishToPeers(response.item)
+            toast("Enviado para o PC")
+        } else {
+            toast("Nada novo para enviar")
+        }
+    }
+
+    private fun queryFileName(uri: android.net.Uri): String? = runCatching {
+        contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+    }.getOrNull()
 
     /**
      * `atena-sync://join?ssid=…&psk=…&token=…&host=…&port=…`
@@ -263,6 +344,7 @@ class MainActivity : Activity() {
             val label = when (section) {
                 Master.Dashboard -> "Dashboard"
                 Master.Sync -> "Sync"
+                Master.Clipboard -> "Clipboard"
                 Master.Apps -> "Apps"
             }
             val cell = TextView(this).apply {
@@ -299,6 +381,7 @@ class MainActivity : Activity() {
                 "Manual" to { syncTab = SyncTab.Manual },
                 "Transportes" to { syncTab = SyncTab.Transports }
             )
+            Master.Clipboard -> listOf("Histórico" to {})
             Master.Apps -> listOf(
                 "Conectados" to { appsTab = AppsTab.Connected },
                 "Streams" to { appsTab = AppsTab.Streams }
@@ -307,6 +390,7 @@ class MainActivity : Activity() {
         val selectedIndex = when (master) {
             Master.Dashboard -> 0
             Master.Sync -> syncTab.ordinal
+            Master.Clipboard -> 0
             Master.Apps -> appsTab.ordinal
         }
         // 2-column chip grid so every submenu label stays fully visible on phone.
@@ -363,11 +447,15 @@ class MainActivity : Activity() {
         uiScope.launch {
             val snap = withContext(Dispatchers.IO) {
                 runCatching {
-                    Triple(
-                        server.statusSnapshot(),
-                        server.pairing()?.status(),
-                        server.orchestrator()?.activity()?.history(200).orEmpty()
-                    ) to server.instances()?.listLocal().orEmpty()
+                    val clipboard = server.clipboard()
+                    Snapshot(
+                        status = server.statusSnapshot(),
+                        pair = server.pairing()?.status(),
+                        history = server.orchestrator()?.activity()?.history(200).orEmpty(),
+                        instances = server.instances()?.listLocal().orEmpty(),
+                        clipboardItems = clipboard?.listSince(0L, 200)?.items.orEmpty(),
+                        clipboardState = clipboard?.stats() ?: ClipboardStateResponse(enabled = false)
+                    )
                 }.getOrNull()
             }
             refreshInFlight = false
@@ -375,13 +463,14 @@ class MainActivity : Activity() {
                 statusText.text = "Daemon ocupado…"
                 return@launch
             }
-            val (triple, instances) = snap
-            lastStatus = triple.first
-            lastPair = triple.second
-            lastHistory = triple.third
-            lastInstances = instances
+            lastStatus = snap.status
+            lastPair = snap.pair
+            lastHistory = snap.history
+            lastInstances = snap.instances
+            lastClipboardItems = snap.clipboardItems
+            lastClipboardState = snap.clipboardState
             if (hubUrlDraft.isBlank()) {
-                hubUrlDraft = triple.first?.hubUrl.orEmpty()
+                hubUrlDraft = snap.status?.hubUrl.orEmpty()
             }
             statusText.text = "Daemon online"
             (statusDot.background as? GradientDrawable)?.setColor(color(R.color.ok))
@@ -399,6 +488,7 @@ class MainActivity : Activity() {
                 SyncTab.Manual -> renderManual()
                 SyncTab.Transports -> renderTransports()
             }
+            Master.Clipboard -> renderClipboard()
             Master.Apps -> when (appsTab) {
                 AppsTab.Connected -> renderAppsConnected()
                 AppsTab.Streams -> renderStreams()
@@ -894,6 +984,130 @@ class MainActivity : Activity() {
             toast(result.message)
             refreshAsync()
         }
+    }
+
+    private data class Snapshot(
+        val status: StatusResponse?,
+        val pair: PairStatusResponse?,
+        val history: List<SyncHistorySample>,
+        val instances: List<InstanceDto>,
+        val clipboardItems: List<ClipboardItemDto>,
+        val clipboardState: ClipboardStateResponse
+    )
+
+    /**
+     * Clipboard history that follows the PC. The keyboard is what reads the
+     * phone clipboard (Android blocks background reads for the app); this tab
+     * is where the user sends, pauses and copies an entry by hand.
+     */
+    private fun renderClipboard() {
+        val cs = lastClipboardState
+        contentBox.addView(title("Clipboard"))
+        contentBox.addView(
+            muted(
+                if (!cs.enabled) "Desligado neste aparelho"
+                else "${cs.items} itens · ${humanBytes(cs.bytes)} · teto ${humanBytes(cs.maxBytes)} por item"
+            )
+        )
+        contentBox.addView(spacer(12))
+
+        val control = cardColumn()
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        info.addView(
+            TextView(this).apply {
+                text = if (cs.paused) "Pausado" else "Sincronizando"
+                setTextColor(color(if (cs.paused) R.color.danger else R.color.text_primary))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                typeface = Typeface.DEFAULT_BOLD
+            }
+        )
+        info.addView(muted(if (cs.paused) "Nada entra nem sai" else "Texto, imagem e arquivo com o PC"))
+        row.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(
+            primaryButton(if (cs.paused) "Retomar" else "Pausar") {
+                val server = SyncApp.serverOrNull() ?: return@primaryButton
+                uiScope.launch {
+                    withContext(Dispatchers.IO) {
+                        runCatching { server.clipboard()?.setPaused(!cs.paused) }
+                    }
+                    refreshAsync()
+                }
+            }
+        )
+        control.addView(row)
+        control.addView(thinDivider())
+        val clearBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+        }
+        clearBar.addView(
+            dangerButton("Limpar histórico") {
+                val server = SyncApp.serverOrNull() ?: return@dangerButton
+                uiScope.launch {
+                    withContext(Dispatchers.IO) { runCatching { server.clipboard()?.clear() } }
+                    refreshAsync()
+                }
+            }
+        )
+        clearBar.addView(spacerH(8))
+        clearBar.addView(
+            primaryButton("Compartilhar do celular") {
+                val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                }
+                runCatching {
+                    startActivity(android.content.Intent.createChooser(send, "Enviar para o Atena"))
+                }
+            }
+        )
+        control.addView(clearBar)
+        contentBox.addView(control)
+
+        contentBox.addView(spacer(16))
+        contentBox.addView(section("Histórico"))
+        contentBox.addView(spacer(6))
+        val card = cardColumn()
+        if (lastClipboardItems.isEmpty()) {
+            card.addView(emptyHint("Nada ainda. Copie algo no PC ou use o teclado Atena."))
+        } else {
+            lastClipboardItems.asReversed().forEachIndexed { i, item ->
+                if (i > 0) card.addView(thinDivider())
+                val preview = when (item.kind) {
+                    "image" -> "Imagem · ${item.fileName.ifBlank { "clipboard" }}"
+                    "files" -> "Arquivo · ${item.fileName.ifBlank { "arquivo" }}"
+                    else -> item.text.take(120).ifBlank { "(vazio)" }
+                }
+                card.addView(
+                    deviceRow(
+                        preview + if (item.skipped) " · grande demais" else "",
+                        "${kindLabel(item.kind)} · ${item.originName.ifBlank { item.originDeviceId.take(8) }}" +
+                            "${if (item.sizeBytes > 0) " · ${humanBytes(item.sizeBytes)}" else ""}"
+                    ) {
+                        if (!item.skipped && item.kind == "text") {
+                            addView(
+                                primaryButton("Copiar") {
+                                    val manager = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                    manager.setPrimaryClip(android.content.ClipData.newPlainText("Atena", item.text))
+                                    toast("Copiado")
+                                }
+                            )
+                        }
+                    }
+                )
+            }
+        }
+        contentBox.addView(card)
+    }
+
+    private fun kindLabel(kind: String): String = when (kind) {
+        "image" -> "imagem"
+        "files" -> "arquivo"
+        else -> "texto"
     }
 
     private fun title(text: String): TextView =

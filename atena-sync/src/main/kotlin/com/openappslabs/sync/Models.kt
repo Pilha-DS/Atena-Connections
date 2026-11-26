@@ -381,3 +381,65 @@ data class TokenUpdateResponse(
     val ok: Boolean = true,
     val message: String = ""
 )
+
+/**
+ * One clipboard entry. [kind] is `text`, `image` or `files`; binary payloads
+ * travel as blobs referenced by [blobId] (sha256), so a repeated copy costs
+ * nothing on the wire. [skipped] marks an item above the size limit: the
+ * metadata arrived, the bytes did not.
+ */
+@Serializable
+data class ClipboardItemDto(
+    val itemId: String = "",
+    val kind: String = "text",
+    val text: String = "",
+    val blobId: String = "",
+    val fileName: String = "",
+    val mimeType: String = "text/plain",
+    val sizeBytes: Long = 0L,
+    val originDeviceId: String = "",
+    val originName: String = "",
+    val createdAt: Long = 0L,
+    val applied: Boolean = false,
+    val skipped: Boolean = false
+)
+
+@Serializable
+data class ClipboardItemsResponse(
+    val items: List<ClipboardItemDto> = emptyList(),
+    val nextSince: Long = 0L,
+    val paused: Boolean = false
+)
+
+@Serializable
+data class ClipboardPublishResponse(
+    val item: ClipboardItemDto = ClipboardItemDto(),
+    val stored: Boolean = false,
+    val reason: String = ""
+)
+
+@Serializable
+data class ClipboardPauseRequest(
+    val paused: Boolean = false
+)
+
+@Serializable
+data class ClipboardStateResponse(
+    val enabled: Boolean = false,
+    val paused: Boolean = false,
+    val maxBytes: Long = 0L,
+    val history: Int = 0,
+    val items: Int = 0,
+    val bytes: Long = 0L
+)
+
+@Serializable
+data class ClipboardApplyResponse(
+    val applied: Boolean = false
+)
+
+@Serializable
+data class BlobUploadResponse(
+    val id: String = "",
+    val sizeBytes: Long = 0L
+)

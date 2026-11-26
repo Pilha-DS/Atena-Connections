@@ -68,6 +68,21 @@ class ApiClient(
     fun apDown(): ApStatusResponse =
         post("/v1/ap/down", Unit, auth = false)
 
+    fun clipboard(since: Long = 0L, limit: Int = 200): ClipboardItemsResponse =
+        get("/v1/clipboard?since=$since&limit=$limit", auth = true)
+
+    fun clipboardState(): ClipboardStateResponse =
+        get("/v1/clipboard/state", auth = true)
+
+    fun setClipboardPaused(paused: Boolean): ClipboardStateResponse =
+        put("/v1/clipboard/pause", ClipboardPauseRequest(paused), auth = true)
+
+    fun reapplyClipboard(itemId: String): ClipboardApplyResponse =
+        post("/v1/clipboard/reapply?itemId=$itemId", Unit, auth = true)
+
+    fun clearClipboard(): PairActionResponse =
+        post("/v1/clipboard/clear", Unit, auth = true)
+
     private inline fun <reified T> get(path: String, auth: Boolean): T {
         val builder = HttpRequest.newBuilder(URI.create(baseUrl + path))
             .timeout(Duration.ofSeconds(5))

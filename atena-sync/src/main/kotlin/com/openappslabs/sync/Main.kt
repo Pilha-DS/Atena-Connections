@@ -76,6 +76,34 @@ fun main(args: Array<String>) {
         leaseFile = runCatching { apManager.leaseFile }.getOrNull()
     )
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    // Clipboard: local table + content-addressed blobs; the watcher mirrors
+    // the desktop clipboard and the sync moves entries to/from peers.
+    val blobStore = BlobStore(config.dataDir)
+    val clipboardService = ClipboardService(
+        database = database,
+        blobs = blobStore,
+        events = events,
+        maxBytes = config.clipboardMaxBytes,
+        history = config.clipboardHistory
+    )
+    lateinit var clipboardSync: ClipboardSync
+    val clipboardWatcher = ClipboardWatcher(
+        dataDir = config.dataDir,
+        clipboard = clipboardService,
+        blobs = blobStore,
+        config = config,
+        scope = scope,
+        onLocalItem = { item -> clipboardSync.publishToPeers(item) }
+    )
+    clipboardSync = ClipboardSync(
+        database = database,
+        peers = peers,
+        clipboard = clipboardService,
+        blobs = blobStore,
+        applier = clipboardWatcher,
+        config = config,
+        scope = scope
+    )
     val pairing = PairingService(
         database = database,
         peers = peers,
@@ -170,7 +198,11 @@ fun main(args: Array<String>) {
             events = events,
             pairing = pairing,
             probe = peerProbe,
-            apManager = apManager
+            apManager = apManager,
+            clipboard = clipboardService,
+            blobStore = blobStore,
+            clipboardApplier = clipboardWatcher,
+            onClipboardPublished = { item -> clipboardSync.publishToPeers(item) }
         )
     }
 
@@ -188,13 +220,18 @@ fun main(args: Array<String>) {
             events = events,
             pairing = pairing,
             probe = peerProbe,
-            apManager = apManager
+            apManager = apManager,
+            clipboard = clipboardService,
+            blobStore = blobStore,
+            clipboardApplier = clipboardWatcher,
+            onClipboardPublished = { item -> clipboardSync.publishToPeers(item) }
         )
     }
 
     Runtime.getRuntime().addShutdownHook(thread(start = false) {
         log.info("shutting down")
         orchestrator.stop()
+        clipboardWatcher.stop()
         mdns?.close()
         lanPresence.close()
         apPeers.close()
@@ -207,6 +244,12 @@ fun main(args: Array<String>) {
 
     loopback.start(wait = false)
     lan.start(wait = false)
+
+    if (config.clipboardEnabled) {
+        blobStore.collect(referenced = clipboardService.referencedBlobIds())
+        clipboardWatcher.start()
+        clipboardSync.start()
+    }
 
     log.info(
         """

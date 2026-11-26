@@ -423,7 +423,26 @@ class Database(private val file: Path) {
                 device_name TEXT NOT NULL DEFAULT '',
                 updated_at INTEGER NOT NULL
             )
-            """.trimIndent()
+            """.trimIndent(),
+            """
+            CREATE TABLE IF NOT EXISTS clipboard_items (
+                sync_seq INTEGER NOT NULL,
+                item_id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                text TEXT NOT NULL DEFAULT '',
+                blob_id TEXT NOT NULL DEFAULT '',
+                file_name TEXT NOT NULL DEFAULT '',
+                mime_type TEXT NOT NULL DEFAULT 'text/plain',
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                origin_device_id TEXT NOT NULL DEFAULT '',
+                origin_name TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL,
+                applied INTEGER NOT NULL DEFAULT 0,
+                skipped INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent(),
+            "CREATE INDEX IF NOT EXISTS index_clipboard_items_seq ON clipboard_items (sync_seq)",
+            "CREATE INDEX IF NOT EXISTS index_clipboard_items_created ON clipboard_items (created_at)"
         )
         statements.forEach { connection.execSQL(it) }
     }
@@ -475,6 +494,8 @@ class Database(private val file: Path) {
         const val KEY_HUB_CURSOR = "hub_cursor"
         const val KEY_HUB_PUSH_CURSOR = "hub_push_cursor"
         const val KEY_TRANSPORTS = "transports"
+        const val KEY_CLIPBOARD_SEQ = "clipboard_seq"
+        const val KEY_CLIPBOARD_PAUSED = "clipboard_paused"
 
         fun hubPullKey(stream: String) = "hub_pull:$stream"
         fun hubPushKey(stream: String) = "hub_push:$stream"

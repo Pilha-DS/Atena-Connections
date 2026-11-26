@@ -26,13 +26,16 @@ import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.plugins.statuspages.StatusPages
 import io.ktor.server.request.header
 import io.ktor.server.request.receive
+import io.ktor.server.request.receiveChannel
 import io.ktor.server.response.respond
+import io.ktor.server.response.respondFile
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.put
 import io.ktor.server.routing.routing
+import io.ktor.utils.io.toByteArray
 import kotlinx.serialization.json.Json
 
 fun Application.configureSyncApi(
@@ -49,6 +52,10 @@ fun Application.configureSyncApi(
     pairing: PairingService,
     probe: PeerProbe? = null,
     apManager: ApManager? = null,
+    clipboard: ClipboardService? = null,
+    blobStore: BlobStore? = null,
+    clipboardApplier: ClipboardApplier? = null,
+    onClipboardPublished: ((ClipboardItemDto) -> Unit)? = null,
     networkKind: () -> NetworkKind = { NetworkDetector.current() }
 ) {
     val json = Json {
@@ -662,6 +669,153 @@ fun Application.configureSyncApi(
                 return@post
             }
             call.respond(OkResponse())
+        }
+
+        // --- clipboard ------------------------------------------------------
+        // Peers pull what they have not seen (cursor = sync_seq) and publish
+        // what they copied. Binary payloads are two separate hops so a 20 MB
+        // image never goes through JSON.
+
+        get("/v1/clipboard") {
+            if (!authorize(call, database)) return@get
+            val service = clipboard
+            if (service == null) {
+                call.respond(HttpStatusCode.NotImplemented, ErrorResponse("clipboard disabled"))
+                return@get
+            }
+            val since = call.request.queryParameters["since"]?.toLongOrNull() ?: 0L
+            val limit = (call.request.queryParameters["limit"]?.toIntOrNull() ?: 200)
+                .coerceIn(1, 500)
+            call.respond(service.listSince(since, limit))
+        }
+
+        post("/v1/clipboard/publish") {
+            if (!authorize(call, database)) return@post
+            val service = clipboard
+            if (service == null) {
+                call.respond(HttpStatusCode.NotImplemented, ErrorResponse("clipboard disabled"))
+                return@post
+            }
+            val body = call.receive<ClipboardItemDto>()
+            val response = service.publish(body)
+            // Only our own copies are forwarded: an item that arrived from a
+            // peer is already there and forwarding it would echo forever.
+            if (response.stored && response.item.originDeviceId == database.deviceId()) {
+                onClipboardPublished?.invoke(response.item)
+            }
+            call.respond(response)
+        }
+
+        post("/v1/clipboard/applied") {
+            if (!authorize(call, database)) return@post
+            val service = clipboard
+            if (service == null) {
+                call.respond(HttpStatusCode.NotImplemented, ErrorResponse("clipboard disabled"))
+                return@post
+            }
+            val itemId = call.request.queryParameters["itemId"].orEmpty()
+            if (itemId.isBlank()) {
+                call.respond(HttpStatusCode.BadRequest, ErrorResponse("itemId required"))
+                return@post
+            }
+            service.markApplied(itemId)
+            call.respond(OkResponse())
+        }
+
+        get("/v1/clipboard/state") {
+            if (!authorize(call, database)) return@get
+            if (call.request.local.remoteHost !in LOOPBACK_HOSTS) {
+                call.respond(HttpStatusCode.Forbidden, ErrorResponse("state only on loopback"))
+                return@get
+            }
+            val service = clipboard
+            if (service == null) {
+                call.respond(ClipboardStateResponse(enabled = false))
+                return@get
+            }
+            call.respond(service.stats())
+        }
+
+        put("/v1/clipboard/pause") {
+            if (!authorize(call, database)) return@put
+            if (call.request.local.remoteHost !in LOOPBACK_HOSTS) {
+                call.respond(HttpStatusCode.Forbidden, ErrorResponse("pause only on loopback"))
+                return@put
+            }
+            val service = clipboard
+            if (service == null) {
+                call.respond(HttpStatusCode.NotImplemented, ErrorResponse("clipboard disabled"))
+                return@put
+            }
+            val body = call.receive<ClipboardPauseRequest>()
+            service.setPaused(body.paused)
+            call.respond(service.stats())
+        }
+
+        post("/v1/clipboard/reapply") {
+            if (!authorize(call, database)) return@post
+            if (call.request.local.remoteHost !in LOOPBACK_HOSTS) {
+                call.respond(HttpStatusCode.Forbidden, ErrorResponse("reapply only on loopback"))
+                return@post
+            }
+            val itemId = call.request.queryParameters["itemId"].orEmpty()
+            val item = clipboard?.find(itemId)
+            if (item == null) {
+                call.respond(HttpStatusCode.NotFound, ErrorResponse("item not found"))
+                return@post
+            }
+            val applied = clipboardApplier?.applyRemote(item) ?: false
+            if (applied) clipboard?.markApplied(item.itemId)
+            call.respond(ClipboardApplyResponse(applied = applied))
+        }
+
+        post("/v1/clipboard/clear") {
+            if (!authorize(call, database)) return@post
+            if (call.request.local.remoteHost !in LOOPBACK_HOSTS) {
+                call.respond(HttpStatusCode.Forbidden, ErrorResponse("clear only on loopback"))
+                return@post
+            }
+            clipboard?.clear()
+            call.respond(OkResponse())
+        }
+
+        post("/v1/blobs") {
+            if (!authorize(call, database)) return@post
+            val store = blobStore
+            if (store == null) {
+                call.respond(HttpStatusCode.NotImplemented, ErrorResponse("blobs disabled"))
+                return@post
+            }
+            val announced = call.request.header("X-Atena-Sha256").orEmpty()
+            val bytes = call.receiveChannel().toByteArray()
+            if (bytes.isEmpty()) {
+                call.respond(HttpStatusCode.BadRequest, ErrorResponse("empty body"))
+                return@post
+            }
+            runCatching { store.put(bytes, announced).getOrThrow() }
+                .onSuccess { id ->
+                    store.collect()
+                    call.respond(BlobUploadResponse(id = id, sizeBytes = bytes.size.toLong()))
+                }
+                .onFailure {
+                    call.respond(HttpStatusCode.BadRequest, ErrorResponse(it.message ?: "blob rejected"))
+                }
+        }
+
+        get("/v1/blobs/{id}") {
+            if (!authorize(call, database)) return@get
+            val store = blobStore
+            if (store == null) {
+                call.respond(HttpStatusCode.NotImplemented, ErrorResponse("blobs disabled"))
+                return@get
+            }
+            val id = call.parameters["id"].orEmpty()
+            val file = store.path(id)
+            if (file == null) {
+                call.respond(HttpStatusCode.NotFound, ErrorResponse("blob not found"))
+                return@get
+            }
+            call.respondFile(file.toFile())
         }
     }
 }

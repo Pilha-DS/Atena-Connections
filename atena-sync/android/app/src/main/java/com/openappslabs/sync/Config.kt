@@ -46,7 +46,11 @@ data class Config(
     val deviceName: String,
     val deviceIdOverride: String?,
     val disableMdns: Boolean,
-    val transportsCsv: String? = null
+    val transportsCsv: String? = null,
+    val clipboardEnabled: Boolean = true,
+    val clipboardMaxBytes: Long = ClipboardService.DEFAULT_MAX_BYTES,
+    val clipboardHistory: Int = ClipboardService.DEFAULT_HISTORY,
+    val clipboardAutoApply: Boolean = true
 ) {
     val databaseFile: Path get() = dataDir.resolve("atena-sync.db")
 
@@ -71,7 +75,13 @@ data class Config(
                     ?: "atena-sync",
                 deviceIdOverride = value("ATENA_SYNC_DEVICE_ID"),
                 disableMdns = value("ATENA_SYNC_DISABLE_MDNS") in setOf("1", "true", "yes"),
-                transportsCsv = value("ATENA_SYNC_TRANSPORTS")
+                transportsCsv = value("ATENA_SYNC_TRANSPORTS"),
+                clipboardEnabled = value("ATENA_SYNC_CLIPBOARD") !in setOf("0", "false", "no"),
+                clipboardMaxBytes = value("ATENA_SYNC_CLIPBOARD_MAX_BYTES")?.toLongOrNull()?.takeIf { it > 0 }
+                    ?: ClipboardService.DEFAULT_MAX_BYTES,
+                clipboardHistory = value("ATENA_SYNC_CLIPBOARD_HISTORY")?.toIntOrNull()?.takeIf { it > 0 }
+                    ?: ClipboardService.DEFAULT_HISTORY,
+                clipboardAutoApply = value("ATENA_SYNC_CLIPBOARD_AUTOAPPLY") !in setOf("0", "false", "no")
             )
         }
     }

@@ -239,3 +239,46 @@ data class InstanceDto(
 data class InstancesListResponse(
     val instances: List<InstanceDto> = emptyList()
 )
+
+@Serializable
+data class ClipboardItemDto(
+    val itemId: String = "",
+    val kind: String = "text",
+    val text: String = "",
+    val blobId: String = "",
+    val fileName: String = "",
+    val mimeType: String = "text/plain",
+    val sizeBytes: Long = 0L,
+    val originDeviceId: String = "",
+    val originName: String = "",
+    val createdAt: Long = 0L,
+    val applied: Boolean = false,
+    val skipped: Boolean = false
+)
+
+@Serializable
+data class ClipboardItemsResponse(
+    val items: List<ClipboardItemDto> = emptyList(),
+    val nextSince: Long = 0L,
+    val paused: Boolean = false
+)
+
+@Serializable
+data class ClipboardStateResponse(
+    val enabled: Boolean = false,
+    val paused: Boolean = false,
+    val maxBytes: Long = 0L,
+    val history: Int = 0,
+    val items: Int = 0,
+    val bytes: Long = 0L
+)
+
+@Serializable
+data class ClipboardPauseRequest(
+    val paused: Boolean = false
+)
+
+@Serializable
+data class ClipboardApplyResponse(
+    val applied: Boolean = false
+)
