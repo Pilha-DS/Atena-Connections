@@ -6,7 +6,7 @@
 
 pkgname=atena-sync
 pkgver=0.1.0
-pkgrel=1
+pkgrel=2
 pkgdesc='Sync local-first PC<->Android com rede privada (AP) opcional'
 arch=('x86_64')
 url='https://github.com/Pilha-DS/Atena-Connections'
@@ -24,9 +24,11 @@ depends=(
     'libxi'
     'libxrender'
     'libxtst'
+    'wl-clipboard'
 )
 makedepends=('jdk21-openjdk' 'git')
 optdepends=(
+    'xclip: sincronizar o clipboard em sessao X11'
     'hostapd: hospedar o AP privado no PC'
     'dnsmasq: DHCP e DNS para quem entra no AP'
     'iw: criar e remover a interface atena-ap'
