@@ -100,6 +100,12 @@ para colar.
 | Último print visto | guardado em `SharedPreferences`; reiniciar o app não reenvia o histórico |
 | App fechado | o print é enviado na próxima abertura (o id guardado é retomado) |
 
+O print do aparelho sai em JPEG, mas o clipboard do PC passa a oferecer
+`image/png`: a maioria dos apps no Linux só aceita PNG ao colar. A conversão
+acontece no daemon; o blob e o histórico continuam com o JPEG original. O hash
+usado para não reenviar é o do PNG realmente escrito, senão o daemon recapturava
+a própria conversão e devolvia ao celular.
+
 Sem a permissão o recurso fica desligado em silêncio — o resto do sync segue
 normal.
 

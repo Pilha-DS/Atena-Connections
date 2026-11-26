@@ -27,6 +27,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
 import java.util.concurrent.TimeUnit
+import javax.imageio.ImageIO
 
 /**
  * Mirrors the desktop clipboard into [ClipboardService] and back.
@@ -136,13 +137,23 @@ class ClipboardWatcher(
             }
         }
 
+        var written = payload
         if (item.kind == ClipboardService.KIND_FILES) {
             if (!writeFilesClipboard(item)) return false
         } else {
-            if (!writeClipboard(payload ?: return false, mime)) return false
+            val raw = payload ?: return false
+            // A screenshot is usually JPEG on the phone, and most desktop apps
+            // only accept image/png when pasting. Offer what they ask for.
+            val (data, type) = if (item.kind == ClipboardService.KIND_IMAGE) {
+                toPng(raw, mime)
+            } else raw to mime
+            if (!writeClipboard(data, type)) return false
+            written = data
         }
 
-        val key = payload?.let { hash(it) } ?: item.blobId
+        // Suppress the echo by the bytes actually written, which for a converted
+        // image differ from the received payload.
+        val key = written?.let { hash(it) } ?: item.blobId
         remember(key)
         log.debug("applied remote clipboard item {} ({})", item.itemId, item.kind)
         return true
@@ -332,6 +343,24 @@ class ClipboardWatcher(
     }
 
     // --- helpers ------------------------------------------------------------
+
+    /**
+     * Screenshots arrive as JPEG, but paste targets on the desktop commonly ask
+     * only for `image/png`. When the conversion fails the original bytes are
+     * used, so nothing is lost.
+     */
+    private fun toPng(bytes: ByteArray, mime: String): Pair<ByteArray, String> {
+        if (!mime.startsWith("image/") || mime.equals("image/png", ignoreCase = true)) {
+            return bytes to mime
+        }
+        val image = runCatching {
+            ImageIO.read(java.io.ByteArrayInputStream(bytes))
+        }.getOrNull() ?: return bytes to mime
+        val out = java.io.ByteArrayOutputStream()
+        val encoded = runCatching { ImageIO.write(image, "png", out) }.getOrDefault(false)
+        if (!encoded || out.size() == 0) return bytes to mime
+        return out.toByteArray() to "image/png"
+    }
 
     private fun remember(hash: String) {
         applied[hash] = System.currentTimeMillis()
