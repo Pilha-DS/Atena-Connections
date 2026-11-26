@@ -529,6 +529,11 @@ faz parte do build deste monorepo.
   de configuração.
 - Com o teclado em uso, cada texto copiado é publicado em
   `/v1/clipboard/publish` e aparece no PC.
+- Se o texto foi copiado com o teclado fechado, ele é enviado quando o teclado
+  aparece (é o único momento em que o Android deixa o IME ler o clipboard).
+  Copiar e nunca abrir o teclado não sincroniza — limitação do Android 10+.
+- Cleartext liberado só para `127.0.0.1`/`localhost`, via
+  `network_security_config.xml` do fork; nenhum outro host fala HTTP puro.
 - O painel de clipboard do teclado ganha uma faixa **Atena** com os últimos
   textos vindos do PC; tocar cola.
 - Só texto: imagem e arquivo saem pelo share sheet do app de sync.
