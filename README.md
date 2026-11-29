@@ -15,9 +15,10 @@ qualquer um deles sem tocar nos outros.
 | [`vicinae/`](vicinae) | **@Search** | Launcher de desktop (fork do [Vicinae](https://vicinae.com)), versionado em repositório próprio | C++23, Qt 6, QML |
 | [`logseq/`](logseq/README.atena.md) | **Logseq (Atena)** | Base do app de gerenciamento de projetos (fork do [Logseq](https://github.com/logseq/logseq) DB 2.x), com build próprio | ClojureScript, Electron, Node 24 |
 | [`kde/`](kde) | **Atena KDE** | Ajustes versionados do Plasma/Dolphin (esquema de cores AtenaDark) e janela de configurações instalável | Bash, config do KDE, C++/Qt 6 |
+| [`oinkoin/`](oinkoin) | **Atena Gastos** | Controle de despesas offline-first (fork do [Oinkoin](https://github.com/emavgl/oinkoin)) para Android, Linux e Windows; registros com id UUID, backup JSON cifrável e cópia automática do banco | Flutter/Dart, SQLite |
 
-`agenda/`, `jotter/`, `docs/`, `logseq/`, `kde/`, `vicinae/`, `atena-sync/` e
-`atena-hub/` são **submódulos**:
+`agenda/`, `jotter/`, `docs/`, `logseq/`, `kde/`, `vicinae/`, `atena-sync/`,
+`atena-hub/` e `oinkoin/` são **submódulos**:
 o código de cada um vive no repositório próprio da Pilha-DS e este repo guarda só
 o commit apontado. Depois de clonar, baixe tudo com:
 
@@ -35,6 +36,7 @@ git submodule update --init --recursive
 | `vicinae/` | [`Pilha-DS/vicinae-rust`](https://github.com/Pilha-DS/vicinae-rust) |
 | `atena-sync/` | [`Pilha-DS/atena-sync`](https://github.com/Pilha-DS/atena-sync) |
 | `atena-hub/` | [`Pilha-DS/atena-hub`](https://github.com/Pilha-DS/atena-hub) |
+| `oinkoin/` | [`Pilha-DS/oinkoin`](https://github.com/Pilha-DS/oinkoin) |
 
 O `atena-sdk/` e o `scripts/` continuam versionados direto
 neste repo.
@@ -59,6 +61,7 @@ kde/                        # configs do Plasma/Dolphin + janela de configuraç�
 vicinae/                    # fork do Vicinae (@Search), CMake/Ninja
 atena-sync/                 # daemon local LAN + fallback hub
 atena-hub/                  # hub de internet (Gradle + Docker)
+oinkoin/                    # controle de despesas (Flutter, fork do Oinkoin)
 
 # versionado neste monorepo
 atena-sdk/                  # núcleo compartilhado dos 3 métodos (artefato mavenLocal)
@@ -86,6 +89,7 @@ ele não entra no build deste monorepo.
 | `vicinae` (submódulo) | Qt 6, CMake, Ninja, `wayland-protocols`, C++23 (o fork é compilado do código) |
 | `logseq` | Node 24 (não 26), JDK 21, Clojure CLI, pnpm; a toolchain isolada é instalada por `logseq/scripts/toolchain.sh` |
 | `kde` | Bash (configs do KDE); Qt 6 + KF6 + CMake/Ninja para a janela de configurações |
+| `oinkoin` | Flutter (Dart 3.13+), Android SDK API 36; no Linux, CMake/Ninja + GTK 3 e `libsecret` |
 
 Os projetos Gradle trazem o Wrapper (`./gradlew`), então não é preciso instalar
 o Gradle.
@@ -190,11 +194,16 @@ cd logseq && ./scripts/install.sh
 
 # ajustes do KDE (esquema de cores + Dolphin) e janela de configurações
 cd kde && ./install.sh --diff
+
+# gastos — Android (APK) e desktop Linux (bundle em build/linux/x64/release/bundle/)
+cd oinkoin && flutter build apk --release
+cd oinkoin && ./build_linux.sh
 ```
 
 Cada pasta tem um README com os detalhes: [`agenda/`](agenda), [`jotter/`](jotter),
 [`atena-sync/`](atena-sync), [`atena-hub/`](atena-hub), [`atena-sdk/`](atena-sdk),
-[`vicinae/`](vicinae), [`logseq/`](logseq/README.atena.md).
+[`vicinae/`](vicinae), [`logseq/`](logseq/README.atena.md),
+[`oinkoin/`](oinkoin), [`kde/`](kde).
 
 Os três métodos de sincronização estão descritos em
 [`documents/`](documents): [Sync Embedded](documents/Sync-Embedded%20.md),

@@ -22,3 +22,6 @@
 [submodule "atena-hub"]
 	path = atena-hub
 	url = git@github.com:Pilha-DS/atena-hub.git
+[submodule "oinkoin"]
+	path = oinkoin
+	url = git@github.com:Pilha-DS/oinkoin.git
