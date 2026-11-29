@@ -332,7 +332,7 @@ install_guard() {
 install_sync() {
     step "Atena Sync (daemon LAN)"
     [[ -d "$SYNC_DIR" ]] || die "pasta do Atena Sync não encontrada: $SYNC_DIR"
-    [[ -x "$SYNC_DIR/install.sh" ]] || die "instalador do Atena Sync não encontrado: $SYNC_DIR/install.sh"
+    [[ -x "$SYNC_DIR/install.sh" ]] || die "instalador do Atena Sync não encontrado (submódulo vazio? rode 'git submodule update --init atena-sync')"
     # O pacote AUR já coloca o daemon em /usr; instalar de novo criaria dois.
     if pacman -Qq atena-sync >/dev/null 2>&1 || pacman -Qq atena-sync-bin >/dev/null 2>&1; then
         note "Atena Sync já vem do pacote AUR; pulando build local (ative com atena-sync-setup)"
@@ -429,6 +429,7 @@ port_held_by_hub() {
 install_hub() {
     step "Atena Hub (docker compose)"
     [[ -d "$HUB_DIR" ]] || { fail "pasta server/ não encontrada"; return 0; }
+    [[ -f "$HUB_DIR/docker-compose.yml" ]] || { fail "o submódulo atena-hub/ está vazio: rode 'git submodule update --init atena-hub'"; return 0; }
     command -v docker >/dev/null 2>&1 || { fail "docker não instalado"; return 0; }
 
     if ! docker info >/dev/null 2>&1; then
@@ -598,6 +599,13 @@ verify() {
         verify_file "$HOME/.local/bin/agenda-toggle" "Agenda (lançador)"
         verify_file "$DATA_HOME/applications/agenda.desktop" "Agenda (menu + Super+C)"
         verify_file "$CONFIG_HOME/autostart/agenda.desktop" "Agenda (autostart para notificações)"
+        # Optional: a machine without python-dbus keeps the Plasma server, so
+        # only check these when the project installed them.
+        if [[ -x "$HOME/.local/bin/atena-notifyd" ]]; then
+            verify_file "$HOME/.local/bin/atena-notifyd" "Agenda (servidor de notificações)"
+            verify_file "$HOME/.local/bin/atena-notify" "Agenda (dnd/histórico)"
+            verify_file "$CONFIG_HOME/systemd/user/atena-notify.service" "Agenda (serviço do servidor)"
+        fi
     fi
     if [[ "$DO_DOCS" -eq 1 ]]; then
         verify_file "$HOME/.local/opt/docs/bin/docs" "Docs (app)"

@@ -9,13 +9,15 @@ qualquer um deles sem tocar nos outros.
 | [`agenda/`](agenda) | **Agenda** | Calendário (fork do [Fossify Calendar](https://github.com/FossifyOrg/Calendar)) com port Linux e widget do KDE | Kotlin, Jetpack Compose, Compose Desktop |
 | [`jotter/`](jotter) | **Jotter / Atena Notes** | App de notas offline-first (Android + port Linux com widget do KDE) | Kotlin, Jetpack Compose, Room, Compose Desktop |
 | [`docs/`](docs) | **Docs** | Biblioteca de documentos sobre a árvore real de arquivos — busca no nome e no conteúdo (OCR), etiquetas hierárquicas, recentes, favoritos e pastas (inclusive as vazias), importar arquivos do PC para o `init`, criar pastas e subpastas pela janela, pasta sugerida por IA (Ollama local ou DeepSeek; o movimento só acontece com confirmação) e a caixa de entrada `init/`, sempre criada e recriada, onde a IA sugere pasta e etiqueta e cria só o que você confirmar | Kotlin, Compose Desktop, Room |
-| [`atena-sync/`](atena-sync) | **Atena Sync** | Daemon local + GUI Compose (Dashboard/Sync/Clipboard/Apps); LAN + AP privado + hub; clipboard PC↔celular; apps em `127.0.0.1:18765` | Kotlin, Ktor, SQLite, Compose |
-| [`atena-hub/`](atena-hub) | **Atena Hub** | Fallback de internet: sync das notas + armazenamento universal + admin (`/admin`) | Kotlin, Ktor, SQLite, Docker |
+| [`atena-sync/`](atena-sync) | **Atena Sync** | Daemon local + GUI Compose (Dashboard/Sync/Clipboard/Notificações/Apps); LAN + AP privado + hub; clipboard PC↔celular e notificações do celular no PC; apps em `127.0.0.1:18765`; streams universais (Protocolo v1) replicados entre pares | Kotlin, Ktor, SQLite, Compose |
+| [`atena-hub/`](atena-hub) | **Atena Hub** | Fallback de internet: sync das notas + armazenamento universal + contas/streams do Protocolo v1 + admin (`/admin`) | Kotlin, Ktor, SQLite, Docker |
+| [`atena-sdk/`](atena-sdk) | **Atena SDK** | Núcleo compartilhado dos três métodos de sync (protocolo, store, replicação, rotas de peer, cliente do Hub), seleção de transporte por peso com histerese/cooldown + descoberta NSD (Android) e mDNS (JVM); publicado como artefato em `mavenLocal` | Kotlin multiplataforma, Ktor, kotlinx.serialization |
 | [`vicinae/`](vicinae) | **@Search** | Launcher de desktop (fork do [Vicinae](https://vicinae.com)), versionado em repositório próprio | C++23, Qt 6, QML |
 | [`logseq/`](logseq/README.atena.md) | **Logseq (Atena)** | Base do app de gerenciamento de projetos (fork do [Logseq](https://github.com/logseq/logseq) DB 2.x), com build próprio | ClojureScript, Electron, Node 24 |
 | [`kde/`](kde) | **Atena KDE** | Ajustes versionados do Plasma/Dolphin (esquema de cores AtenaDark) e janela de configurações instalável | Bash, config do KDE, C++/Qt 6 |
 
-`agenda/`, `jotter/`, `docs/`, `logseq/`, `kde/` e `vicinae/` são **submódulos**:
+`agenda/`, `jotter/`, `docs/`, `logseq/`, `kde/`, `vicinae/`, `atena-sync/` e
+`atena-hub/` são **submódulos**:
 o código de cada um vive no repositório próprio da Pilha-DS e este repo guarda só
 o commit apontado. Depois de clonar, baixe tudo com:
 
@@ -31,13 +33,17 @@ git submodule update --init --recursive
 | `logseq/` | [`Pilha-DS/logseq-atena`](https://github.com/Pilha-DS/logseq-atena) |
 | `kde/` | [`Pilha-DS/kde-atena`](https://github.com/Pilha-DS/kde-atena) |
 | `vicinae/` | [`Pilha-DS/vicinae-rust`](https://github.com/Pilha-DS/vicinae-rust) |
+| `atena-sync/` | [`Pilha-DS/atena-sync`](https://github.com/Pilha-DS/atena-sync) |
+| `atena-hub/` | [`Pilha-DS/atena-hub`](https://github.com/Pilha-DS/atena-hub) |
 
-O `atena-sync/`, o `atena-hub/` e o `scripts/` continuam versionados direto
+O `atena-sdk/` e o `scripts/` continuam versionados direto
 neste repo.
 
 Os apps são **local-first**. O ponto preferencial de sync é o **Atena Sync**
 (LAN entre aparelhos); o **Atena Hub** fica como fallback de internet. Outras
-ferramentas podem ler notas por `/api/v1/tools/jotter/notes` no hub.
+ferramentas podem ler notas por `/api/v1/tools/jotter/notes` no hub. O contrato
+comum aos dois — `app_id` + `atena_id` + snapshot opaco, revisão, LWW e 409 —
+está em [`PROTOCOL.md`](PROTOCOL.md).
 
 ```
 # submódulos (repositórios externos, veja a tabela acima)
@@ -51,10 +57,11 @@ docs/                       # biblioteca de documentos (Gradle próprio)
 logseq/                     # fork do Logseq (DB 2.x), build ClojureScript + Electron
 kde/                        # configs do Plasma/Dolphin + janela de configurações
 vicinae/                    # fork do Vicinae (@Search), CMake/Ninja
-
-# versionado neste monorepo
 atena-sync/                 # daemon local LAN + fallback hub
 atena-hub/                  # hub de internet (Gradle + Docker)
+
+# versionado neste monorepo
+atena-sdk/                  # núcleo compartilhado dos 3 métodos (artefato mavenLocal)
 scripts/                    # instalador Linux, guarda de CPU e assinatura dos APKs
 LICENSE                     # GNU GPL v3.0
 ```
@@ -68,13 +75,14 @@ ele não entra no build deste monorepo.
 | Projeto | Para buildar |
 | --- | --- |
 | `agenda/android` | JDK 17+ (recomendado 21), Android SDK API 36 |
-| `agenda/linux-arch-kde` | JDK 21, KDE Plasma 6 (só para o widget) |
+| `agenda/linux-arch-kde` | JDK 21, KDE Plasma 6 (só para o widget); `python-dbus` e `python-gobject` para o servidor de notificações |
 | `jotter/Android` | JDK 17+ (recomendado 21), Android SDK API 36 |
 | `jotter/linux-arch-kde` | JDK 21, KDE Plasma 6 + KWin (só para o widget) |
 | `atena-sync` | JDK 21, `wl-clipboard` ou `xclip` (AP privado: `hostapd`, `dnsmasq`, `iw`, `iptables` — ver [atena-sync/README.md](atena-sync/README.md#requisitos)) |
 | `atena-sync/android` | JDK 17+, Android SDK API 35 |
 | `docs` | JDK 21, KDE Plasma 6 (só para o tema seguir a paleta); `kdialog` é opcional e dá o seletor de arquivos nativo do KDE |
-| `server` | JDK 21 **ou** Docker + Docker Compose |
+| `atena-hub` | JDK 21 **ou** Docker + Docker Compose |
+| `atena-sdk` | JDK 21 (emite bytecode 17); Android SDK API 35 só para o módulo `:android` |
 | `vicinae` (submódulo) | Qt 6, CMake, Ninja, `wayland-protocols`, C++23 (o fork é compilado do código) |
 | `logseq` | Node 24 (não 26), JDK 21, Clojure CLI, pnpm; a toolchain isolada é instalada por `logseq/scripts/toolchain.sh` |
 | `kde` | Bash (configs do KDE); Qt 6 + KF6 + CMake/Ninja para a janela de configurações |
@@ -162,6 +170,9 @@ cd jotter/linux-arch-kde && ./gradlew :app:run
 # docs — desktop Linux
 cd docs && ./gradlew :app:run
 
+# núcleo compartilhado (publica atena-sdk-{core,jvm,android} no mavenLocal)
+cd atena-sdk && ./gradlew publishToMavenLocal
+
 # sync local (LAN)
 cd atena-sync && ./install.sh
 
@@ -182,8 +193,12 @@ cd kde && ./install.sh --diff
 ```
 
 Cada pasta tem um README com os detalhes: [`agenda/`](agenda), [`jotter/`](jotter),
-[`atena-sync/`](atena-sync), [`atena-hub/`](atena-hub), [`vicinae/`](vicinae),
-[`logseq/`](logseq/README.atena.md).
+[`atena-sync/`](atena-sync), [`atena-hub/`](atena-hub), [`atena-sdk/`](atena-sdk),
+[`vicinae/`](vicinae), [`logseq/`](logseq/README.atena.md).
+
+Os três métodos de sincronização estão descritos em
+[`documents/`](documents): [Sync Embedded](documents/Sync-Embedded%20.md),
+[Atena Sync](documents/Atena-Sync.md) e [Atena Hub](documents/Atena-Hub.md).
 
 ## 📦 APK de release (atualização por cima)
 
@@ -221,6 +236,11 @@ agente de IA e servem de guia para humanos:
 
 O [`.editorconfig`](.editorconfig) fixa o básico de formatação (UTF-8, LF, 4
 espaços em Kotlin/QML, 2 em JSON/YAML).
+
+A **identidade visual** do ecossistema — paleta (âmbar como cor principal,
+vermelho/amarelo/verde semânticos, base preto/branco), layout, espaçamento e as
+regras de quando usar cada cor — está em
+[`documents/Atena-Layout-Cores.md`](documents/Atena-Layout-Cores.md).
 
 ---
 

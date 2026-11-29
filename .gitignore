@@ -32,5 +32,6 @@ release/
 jotter-server.zip
 
 # ---- Submódulos ----
-# agenda/, docs/, jotter/, kde/, logseq/ e vicinae/ são repositórios próprios:
-# os .gitignore deles cuidam do conteúdo, nada aqui se aplica por dentro.
+# agenda/, docs/, jotter/, kde/, logseq/, vicinae/, atena-sync/ e atena-hub/
+# são repositórios próprios: os .gitignore deles cuidam do conteúdo, nada aqui
+# se aplica por dentro.

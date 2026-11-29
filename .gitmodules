@@ -16,3 +16,9 @@
 [submodule "logseq"]
 	path = logseq
 	url = git@github.com:Pilha-DS/logseq-atena.git
+[submodule "atena-sync"]
+	path = atena-sync
+	url = git@github.com:Pilha-DS/atena-sync.git
+[submodule "atena-hub"]
+	path = atena-hub
+	url = git@github.com:Pilha-DS/atena-hub.git
