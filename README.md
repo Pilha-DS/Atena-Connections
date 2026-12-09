@@ -11,11 +11,12 @@ qualquer um deles sem tocar nos outros.
 | [`docs/`](docs) | **Docs** | Biblioteca de documentos sobre a árvore real de arquivos — busca no nome e no conteúdo (OCR), etiquetas hierárquicas, recentes, favoritos e pastas (inclusive as vazias), importar arquivos do PC para o `init`, criar pastas e subpastas pela janela, pasta sugerida por IA (Ollama local ou DeepSeek; o movimento só acontece com confirmação) e a caixa de entrada `init/`, sempre criada e recriada, onde a IA sugere pasta e etiqueta e cria só o que você confirmar | Kotlin, Compose Desktop, Room |
 | [`atena-sync/`](atena-sync) | **Atena Sync** | Daemon local + GUI Compose (Dashboard/Sync/Clipboard/Notificações/Apps); LAN + AP privado + hub; clipboard PC↔celular e notificações do celular no PC; apps em `127.0.0.1:18765`; streams universais (Protocolo v1) replicados entre pares | Kotlin, Ktor, SQLite, Compose |
 | [`atena-hub/`](atena-hub) | **Atena Hub** | Fallback de internet: sync das notas + armazenamento universal + contas/streams do Protocolo v1 + admin (`/admin`) | Kotlin, Ktor, SQLite, Docker |
+| [`PersonalJarvis/`](PersonalJarvis) | **Jarvis** | Super-app de agentes (fork do [Personal Jarvis / Dodaios](https://github.com/Dodaios/Dodaios)): IDE com vários CLIs de código lado a lado, agentes persistentes com memória, voz, plugins/MCP e rotinas; sobe headless como servidor web, com deploy em Kubernetes em [`deploy/k8s`](PersonalJarvis/deploy/k8s) | Python, FastAPI, Docker, Kubernetes |
 | [`atena-sdk/`](atena-sdk) | **Atena SDK** | Núcleo compartilhado dos três métodos de sync (protocolo, store, replicação, rotas de peer, cliente do Hub), seleção de transporte por peso com histerese/cooldown + descoberta NSD (Android) e mDNS (JVM); publicado como artefato em `mavenLocal` | Kotlin multiplataforma, Ktor, kotlinx.serialization |
 | [`vicinae/`](vicinae) | **@Search** | Launcher de desktop (fork do [Vicinae](https://vicinae.com)), versionado em repositório próprio | C++23, Qt 6, QML |
 | [`kde/`](kde) | **Atena KDE** | Ajustes versionados do Plasma/Dolphin (esquema de cores AtenaDark) e janela de configurações instalável | Bash, config do KDE, C++/Qt 6 |
 
-`agenda/`, `jotter/`, `docs/`, `kde/`, `vicinae/`, `atena-sync/` e `atena-hub/` são **submódulos**:
+`agenda/`, `jotter/`, `docs/`, `kde/`, `vicinae/`, `atena-sync/`, `atena-hub/` e `PersonalJarvis/` são **submódulos**:
 o código de cada um vive no repositório próprio da Pilha-DS e este repo guarda só
 o commit apontado. Depois de clonar, baixe tudo com:
 
@@ -32,9 +33,17 @@ git submodule update --init --recursive
 | `vicinae/` | [`Pilha-DS/vicinae-rust`](https://github.com/Pilha-DS/vicinae-rust) |
 | `atena-sync/` | [`Pilha-DS/atena-sync`](https://github.com/Pilha-DS/atena-sync) |
 | `atena-hub/` | [`Pilha-DS/atena-hub`](https://github.com/Pilha-DS/atena-hub) |
+| `PersonalJarvis/` | [`Pilha-DS/JARVIS`](https://github.com/Pilha-DS/JARVIS) |
 
 O `atena-sdk/` e o `scripts/` continuam versionados direto
 neste repo.
+
+O `PersonalJarvis/` é um caso à parte: o código no fork é a linha **3.1.1** (a
+única fonte pública que restou, via `tbckdev/PersonalJarvis`), enquanto o app
+publicado hoje é o **6.x**, empacotado como `dodaios`. Por isso a imagem de
+servidor é construída a partir do pacote publicado, não do fonte — o
+[`deploy/k8s/README.md`](PersonalJarvis/deploy/k8s/README.md) explica como subir
+no cluster.
 
 Os apps são **local-first**. O ponto preferencial de sync é o **Atena Sync**
 (LAN entre aparelhos); o **Atena Hub** fica como fallback de internet. Outras
@@ -78,6 +87,7 @@ ele não entra no build deste monorepo.
 | `atena-sync/android` | JDK 17+, Android SDK API 35 |
 | `docs` | JDK 21, KDE Plasma 6 (só para o tema seguir a paleta); `kdialog` é opcional e dá o seletor de arquivos nativo do KDE |
 | `atena-hub` | JDK 21 **ou** Docker + Docker Compose |
+| `PersonalJarvis` | Docker (imagem é construída do pacote `dodaios`) + cluster Kubernetes para o deploy |
 | `atena-sdk` | JDK 21 (emite bytecode 17); Android SDK API 35 só para o módulo `:android` |
 | `vicinae` (submódulo) | Qt 6, CMake, Ninja, `wayland-protocols`, C++23 (o fork é compilado do código) |
 | `kde` | Bash (configs do KDE); Qt 6 + KF6 + CMake/Ninja para a janela de configurações |
@@ -172,6 +182,9 @@ yay -S atena-sync-bin
 # hub (fallback internet)
 cd atena-hub && docker compose up -d --build
 
+# jarvis — imagem do servidor headless (o deploy está em deploy/k8s/README.md)
+cd PersonalJarvis && docker build -f deploy/Dockerfile.server -t pilha-ds/jarvis:6.1.1 deploy
+
 # launcher (submódulo)
 cd vicinae && make release
 
@@ -181,7 +194,7 @@ cd kde && ./install.sh --diff
 
 Cada pasta tem um README com os detalhes: [`agenda/`](agenda), [`jotter/`](jotter),
 [`atena-sync/`](atena-sync), [`atena-hub/`](atena-hub), [`atena-sdk/`](atena-sdk),
-[`vicinae/`](vicinae) e [`kde/`](kde).
+[`vicinae/`](vicinae), [`kde/`](kde) e [`PersonalJarvis/`](PersonalJarvis).
 
 Os três métodos de sincronização estão descritos em
 [`documents/`](documents): [Sync Embedded](documents/Sync-Embedded%20.md),
@@ -235,7 +248,7 @@ regras de quando usar cada cor — está em
 
 Distribuído sob a **GNU General Public License v3.0** — veja [LICENSE](LICENSE).
 Cada submódulo mantém a licença do próprio repositório: `agenda/`, `jotter/`,
-`docs/`, `kde/` e `vicinae/` em GPLv3.
+`docs/`, `kde/` e `vicinae/` em GPLv3; `PersonalJarvis/` em Apache 2.0.
 
 Atena Notes é um fork do [Jotter](https://github.com/OpenAppsLabs/Jotter), © Open
 Apps Labs; o @Search é um fork do [Vicinae](https://github.com/vicinaehq/vicinae)
@@ -243,3 +256,7 @@ Apps Labs; o @Search é um fork do [Vicinae](https://github.com/vicinaehq/vicina
 a Agenda é um fork do [Fossify Calendar](https://github.com/FossifyOrg/Calendar), ©
 FossifyOrg. Mantenha os créditos e a mesma licença ao usar, modificar ou
 redistribuir.
+
+O Jarvis é um fork do Personal Jarvis / [Dodaios](https://github.com/Dodaios/Dodaios),
+© Ruben Lütke, sob Apache 2.0 — os créditos e a licença do projeto original são
+mantidos no submódulo.
