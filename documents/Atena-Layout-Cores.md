@@ -222,10 +222,8 @@ Uma cor, uma fonte. Ninguém duplica hex em arquivo de tela.
 | Atena Sync Android | `res/values/colors.xml` | `accent`, `on_accent` |
 | Atena Hub | `Style.kt` (tokens + layout, um arquivo) | links, item ativo e ação primária em âmbar |
 | @Search (Vicinae) | tema embutido "Vicinae Inkwell" + tema "System" | já é areia/âmbar; System segue o `kdeglobals` |
-| Logseq | `src/main/frontend/shui/colors.css` | família de acento âmbar |
 | Atena Archive | `res/values/colors.xml` | `color_primary` padrão |
 | Atena Keyboard | `res/values*/colors.xml` | highlight/accent padrão |
-| Oinkoin (Atena Gastos) | `lib/theme/atena-palette.dart` | esquema âmbar padrão; "System" e a imagem mensal são opt-in |
 
 Regra para fork: mexa só no valor padrão. Tema escolhido pelo usuário continua
 mandando. Não reescreva a paleta do upstream.

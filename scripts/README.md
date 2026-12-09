@@ -15,11 +15,10 @@ entre eles: só orquestram comandos que cada projeto já sabe rodar.
 Porta de entrada do monorepo numa máquina Arch Linux com KDE Plasma 6.
 
 ```bash
-./scripts/install-kde-arch.sh              # sync + notas + agenda + docs + @Search + Logseq
+./scripts/install-kde-arch.sh              # sync + notas + agenda + docs + @Search
 ./scripts/install-kde-arch.sh --hub        # + Atena Hub (docker compose)
 ./scripts/install-kde-arch.sh --check      # confere ambiente e estado, não altera nada
 ./scripts/install-kde-arch.sh --only sync,notes
-./scripts/install-kde-arch.sh --only logseq
 ./scripts/install-kde-arch.sh --uninstall  # remove (preserva dados)
 ```
 
@@ -31,7 +30,6 @@ Porta de entrada do monorepo numa máquina Arch Linux com KDE Plasma 6.
 | guarda | chama `scripts/cpu-guard.sh`: reserva dura para o essencial + pool compartilhado |
 | sync | chama `atena-sync/install.sh` (daemon LAN em `127.0.0.1:18765`) |
 | apps | chama o `install.sh` de `jotter/linux-arch-kde`, `agenda/linux-arch-kde`, `docs/` e o `build-and-install.sh` do `@Search` (compila o fork) |
-| logseq | chama `logseq/scripts/install.sh`: compila o release (cljs + Electron) e instala em `~/.local/opt/atena-logseq` |
 | widgets | `kpackagetool6` registra os applets — aparecem em "Adicionar widgets", **nada entra no painel** |
 | hub | opcional: `docker compose up -d --build` + espera o `/health` (fallback internet) |
 | verificação | confere cada arquivo instalado e cada widget registrado |
@@ -46,10 +44,6 @@ Detalhes que valem saber:
   `metadata.json`); só o que declara `"KPackageStructure": "Plasma/Applet"` é
   registrado como widget.
 - **Idempotente.** Rodar de novo atualiza o que mudou e não duplica registro.
-- **O Logseq compila e instala a própria toolchain.** Node 24, Clojure e
-  babashka ficam isolados em `~/.local/opt/atena-logseq-toolchain` (nada de root,
-  nada de mexer no Node do sistema); o Electron vai para
-  `~/.local/opt/atena-logseq`. A primeira execução é longa.
 - **O @Search aceita a pasta com outro nome.** `detect_search_dir` procura
   qualquer `search*` que tenha `scripts/install.sh`, porque o fork pode ser
   renomeado no disco.

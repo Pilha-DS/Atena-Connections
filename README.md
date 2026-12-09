@@ -13,12 +13,9 @@ qualquer um deles sem tocar nos outros.
 | [`atena-hub/`](atena-hub) | **Atena Hub** | Fallback de internet: sync das notas + armazenamento universal + contas/streams do Protocolo v1 + admin (`/admin`) | Kotlin, Ktor, SQLite, Docker |
 | [`atena-sdk/`](atena-sdk) | **Atena SDK** | Núcleo compartilhado dos três métodos de sync (protocolo, store, replicação, rotas de peer, cliente do Hub), seleção de transporte por peso com histerese/cooldown + descoberta NSD (Android) e mDNS (JVM); publicado como artefato em `mavenLocal` | Kotlin multiplataforma, Ktor, kotlinx.serialization |
 | [`vicinae/`](vicinae) | **@Search** | Launcher de desktop (fork do [Vicinae](https://vicinae.com)), versionado em repositório próprio | C++23, Qt 6, QML |
-| [`logseq/`](logseq/README.atena.md) | **Logseq (Atena)** | Base do app de gerenciamento de projetos (fork do [Logseq](https://github.com/logseq/logseq) DB 2.x), com build próprio | ClojureScript, Electron, Node 24 |
 | [`kde/`](kde) | **Atena KDE** | Ajustes versionados do Plasma/Dolphin (esquema de cores AtenaDark) e janela de configurações instalável | Bash, config do KDE, C++/Qt 6 |
-| [`oinkoin/`](oinkoin) | **Atena Gastos** | Controle de despesas offline-first (fork do [Oinkoin](https://github.com/emavgl/oinkoin)) para Android, Linux e Windows; registros com id UUID, backup JSON cifrável e cópia automática do banco | Flutter/Dart, SQLite |
 
-`agenda/`, `jotter/`, `docs/`, `logseq/`, `kde/`, `vicinae/`, `atena-sync/`,
-`atena-hub/` e `oinkoin/` são **submódulos**:
+`agenda/`, `jotter/`, `docs/`, `kde/`, `vicinae/`, `atena-sync/` e `atena-hub/` são **submódulos**:
 o código de cada um vive no repositório próprio da Pilha-DS e este repo guarda só
 o commit apontado. Depois de clonar, baixe tudo com:
 
@@ -31,12 +28,10 @@ git submodule update --init --recursive
 | `agenda/` | [`Pilha-DS/agenda-atena`](https://github.com/Pilha-DS/agenda-atena) |
 | `jotter/` | [`Pilha-DS/jotter-atena`](https://github.com/Pilha-DS/jotter-atena) |
 | `docs/` | [`Pilha-DS/docs-atena`](https://github.com/Pilha-DS/docs-atena) |
-| `logseq/` | [`Pilha-DS/logseq-atena`](https://github.com/Pilha-DS/logseq-atena) |
 | `kde/` | [`Pilha-DS/kde-atena`](https://github.com/Pilha-DS/kde-atena) |
 | `vicinae/` | [`Pilha-DS/vicinae-rust`](https://github.com/Pilha-DS/vicinae-rust) |
 | `atena-sync/` | [`Pilha-DS/atena-sync`](https://github.com/Pilha-DS/atena-sync) |
 | `atena-hub/` | [`Pilha-DS/atena-hub`](https://github.com/Pilha-DS/atena-hub) |
-| `oinkoin/` | [`Pilha-DS/oinkoin`](https://github.com/Pilha-DS/oinkoin) |
 
 O `atena-sdk/` e o `scripts/` continuam versionados direto
 neste repo.
@@ -56,12 +51,10 @@ jotter/
 ├── Android/                # app Android (Gradle próprio)
 └── linux-arch-kde/         # port desktop + widget Plasma 6 (Gradle próprio)
 docs/                       # biblioteca de documentos (Gradle próprio)
-logseq/                     # fork do Logseq (DB 2.x), build ClojureScript + Electron
 kde/                        # configs do Plasma/Dolphin + janela de configurações
 vicinae/                    # fork do Vicinae (@Search), CMake/Ninja
 atena-sync/                 # daemon local LAN + fallback hub
 atena-hub/                  # hub de internet (Gradle + Docker)
-oinkoin/                    # controle de despesas (Flutter, fork do Oinkoin)
 
 # versionado neste monorepo
 atena-sdk/                  # núcleo compartilhado dos 3 métodos (artefato mavenLocal)
@@ -87,9 +80,7 @@ ele não entra no build deste monorepo.
 | `atena-hub` | JDK 21 **ou** Docker + Docker Compose |
 | `atena-sdk` | JDK 21 (emite bytecode 17); Android SDK API 35 só para o módulo `:android` |
 | `vicinae` (submódulo) | Qt 6, CMake, Ninja, `wayland-protocols`, C++23 (o fork é compilado do código) |
-| `logseq` | Node 24 (não 26), JDK 21, Clojure CLI, pnpm; a toolchain isolada é instalada por `logseq/scripts/toolchain.sh` |
 | `kde` | Bash (configs do KDE); Qt 6 + KF6 + CMake/Ninja para a janela de configurações |
-| `oinkoin` | Flutter (Dart 3.13+), Android SDK API 36; no Linux, CMake/Ninja + GTK 3 e `libsecret` |
 
 Os projetos Gradle trazem o Wrapper (`./gradlew`), então não é preciso instalar
 o Gradle.
@@ -106,7 +97,6 @@ Plasma:
 ./scripts/install-kde-arch.sh --only sync
 ./scripts/install-kde-arch.sh --only notes
 ./scripts/install-kde-arch.sh --only docs
-./scripts/install-kde-arch.sh --only logseq
 ./scripts/install-kde-arch.sh --uninstall  # remove (preserva seus dados)
 ```
 
@@ -120,10 +110,6 @@ artefato por artefato.
 O `@Search` é compilado do nosso fork (`vicinae/scripts/build-and-install.sh`),
 não baixado do release oficial — senão as mudanças do fork nunca chegariam na
 máquina instalada.
-
-O `logseq` também é compilado do código (`logseq/scripts/install.sh`): a primeira
-instalação baixa a toolchain isolada (Node 24, Clojure, babashka) e o Electron, e
-leva vários minutos.
 
 A busca do `@Search` é por níveis: primeiro **apps/comandos**, depois **arquivos**
 pelo índice, que tem **5 s** para responder. Só quando nenhum arquivo é achado ele
@@ -189,21 +175,13 @@ cd atena-hub && docker compose up -d --build
 # launcher (submódulo)
 cd vicinae && make release
 
-# logseq — desktop Linux (build longo na primeira vez)
-cd logseq && ./scripts/install.sh
-
 # ajustes do KDE (esquema de cores + Dolphin) e janela de configurações
 cd kde && ./install.sh --diff
-
-# gastos — Android (APK) e desktop Linux (bundle em build/linux/x64/release/bundle/)
-cd oinkoin && flutter build apk --release
-cd oinkoin && ./build_linux.sh
 ```
 
 Cada pasta tem um README com os detalhes: [`agenda/`](agenda), [`jotter/`](jotter),
 [`atena-sync/`](atena-sync), [`atena-hub/`](atena-hub), [`atena-sdk/`](atena-sdk),
-[`vicinae/`](vicinae), [`logseq/`](logseq/README.atena.md),
-[`oinkoin/`](oinkoin), [`kde/`](kde).
+[`vicinae/`](vicinae) e [`kde/`](kde).
 
 Os três métodos de sincronização estão descritos em
 [`documents/`](documents): [Sync Embedded](documents/Sync-Embedded%20.md),
@@ -257,7 +235,7 @@ regras de quando usar cada cor — está em
 
 Distribuído sob a **GNU General Public License v3.0** — veja [LICENSE](LICENSE).
 Cada submódulo mantém a licença do próprio repositório: `agenda/`, `jotter/`,
-`docs/`, `kde/` e `vicinae/` em GPLv3 e `logseq/` em AGPL-3.0.
+`docs/`, `kde/` e `vicinae/` em GPLv3.
 
 Atena Notes é um fork do [Jotter](https://github.com/OpenAppsLabs/Jotter), © Open
 Apps Labs; o @Search é um fork do [Vicinae](https://github.com/vicinaehq/vicinae)
@@ -265,7 +243,3 @@ Apps Labs; o @Search é um fork do [Vicinae](https://github.com/vicinaehq/vicina
 a Agenda é um fork do [Fossify Calendar](https://github.com/FossifyOrg/Calendar), ©
 FossifyOrg. Mantenha os créditos e a mesma licença ao usar, modificar ou
 redistribuir.
-
-O [`logseq/`](logseq) é um fork do [Logseq](https://github.com/logseq/logseq) e
-continua sob **GNU AGPL-3.0** (`logseq/LICENSE.md`), com créditos ao Logseq e seus
-contribuidores.
