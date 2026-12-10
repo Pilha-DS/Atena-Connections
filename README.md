@@ -43,7 +43,8 @@ O `PersonalJarvis/` é um caso à parte: o código no fork é a linha **3.1.1** 
 publicado hoje é o **6.x**, empacotado como `dodaios`. Por isso a imagem de
 servidor é construída a partir do pacote publicado, não do fonte — o
 [`deploy/k8s/README.md`](PersonalJarvis/deploy/k8s/README.md) explica como subir
-no cluster.
+no cluster. Para voz local no desktop, com os pisos de VRAM e o contorno do
+checksum do Parakeet, veja [`deploy/local-voice.md`](PersonalJarvis/deploy/local-voice.md).
 
 Os apps são **local-first**. O ponto preferencial de sync é o **Atena Sync**
 (LAN entre aparelhos); o **Atena Hub** fica como fallback de internet. Outras
