@@ -26,6 +26,7 @@ dependencies {
     api("io.ktor:ktor-server-core:3.0.3")
 
     implementation("io.ktor:ktor-client-cio:3.0.3")
+    implementation("io.ktor:ktor-client-websockets:3.0.3")
     implementation("io.ktor:ktor-client-content-negotiation:3.0.3")
     implementation("io.ktor:ktor-server-cio:3.0.3")
     implementation("io.ktor:ktor-server-content-negotiation:3.0.3")

@@ -21,6 +21,8 @@ import io.ktor.client.call.body
 import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.client.plugins.websocket.WebSockets
+import io.ktor.client.plugins.websocket.webSocket
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
@@ -28,9 +30,12 @@ import io.ktor.client.request.parameter
 import io.ktor.client.request.post
 import io.ktor.client.request.put
 import io.ktor.client.request.setBody
+import io.ktor.client.request.url
 import io.ktor.http.ContentType
 import io.ktor.http.contentType
 import io.ktor.serialization.kotlinx.json.json
+import io.ktor.websocket.Frame
+import io.ktor.websocket.readText
 import kotlinx.serialization.json.Json
 
 /**
@@ -47,6 +52,15 @@ class HubRendezvousClient(
 ) {
 
     private val root: String get() = baseUrl.trimEnd('/')
+
+    /**
+     * Same host, websocket scheme. The upgrade is only attempted for a ws/wss
+     * URL; passing http here sends a plain GET and the hub rejects it.
+     */
+    private val wsRoot: String
+        get() = root
+            .removePrefix("https://").removePrefix("http://")
+            .let { if (root.startsWith("https://")) "wss://$it" else "ws://$it" }
 
     suspend fun publishPresence(request: PresenceRequest): Boolean = runCatching {
         http.put("$root/api/v1/presence") {
@@ -118,6 +132,42 @@ class HubRendezvousClient(
         }.status.value in 200..299
     }.getOrDefault(false)
 
+    /**
+     * Holds the inbox socket open until the hub closes it.
+     *
+     * Every message carries the same batch [frames] returns, so the caller
+     * decodes one shape whether it is polling or listening — and still acks with
+     * [ack]. The hub writes the queue before pushing, so a socket that dies
+     * mid-frame loses nothing: the next connection is handed the backlog.
+     *
+     * [onOpen] runs once the upgrade succeeded, which is the only reliable
+     * "the hub can reach me now" signal. Returns normally on a clean close;
+     * connection problems surface as exceptions for the caller to back off on.
+     */
+    suspend fun listen(
+        deviceId: String,
+        sinceSeq: Long = 0L,
+        onOpen: suspend () -> Unit = {},
+        onFrames: suspend (List<RelayFrameDto>) -> Unit
+    ) {
+        http.webSocket({
+            url("$wsRoot/api/v1/relayws")
+            parameter("deviceId", deviceId)
+            parameter("since", sinceSeq)
+            bearerAuth(token())
+        }) {
+            onOpen()
+            // Ktor closes the session when this block ends or throws.
+            for (frame in incoming) {
+                val text = (frame as? Frame.Text)?.readText() ?: continue
+                val batch = runCatching {
+                    JsonFormat.decodeFromString(RelayFramesResponse.serializer(), text)
+                }.getOrNull() ?: continue
+                onFrames(batch.frames)
+            }
+        }
+    }
+
     fun reachable(): Boolean = baseUrl.isNotBlank()
 
     fun close() {
@@ -125,10 +175,14 @@ class HubRendezvousClient(
     }
 
     private companion object {
+        /** Same leniency as the HTTP client: the hub may add fields. */
+        val JsonFormat = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
         fun defaultClient(): HttpClient = HttpClient(CIO) {
             expectSuccess = false
+            install(WebSockets)
             install(ContentNegotiation) {
-                json(Json { ignoreUnknownKeys = true; encodeDefaults = true })
+                json(JsonFormat)
             }
             install(HttpTimeout) {
                 connectTimeoutMillis = 3_000
