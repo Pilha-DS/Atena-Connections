@@ -18,9 +18,10 @@ from typing import Any, Iterator
 
 from mcp.server.fastmcp import FastMCP
 
-from . import times
+from . import sign, times
 from .config import ConfigError, config_path, load_config
 from .hub import Hub, HubError
+from .pc import Pc, PcError
 
 # The stdio transport shares its stderr with the app's logs; httpx logs every
 # request at INFO, which would put two lines per tool call in Jarvis's log for
@@ -56,6 +57,43 @@ def _short(text: object, limit: int = _PREVIEW_CHARS) -> str:
     if len(flat) <= limit:
         return flat
     return flat[: limit - 1].rstrip() + "…"
+
+
+@contextmanager
+def _pc() -> Iterator[Pc]:
+    """Open the PC client for one tool call, refusing early when unconfigured."""
+    config = load_config()
+    if config.pc is None:
+        raise ConfigError(
+            "nenhum PC configurado: crie a seção [pc] com device_id (o id do "
+            "atena-sync do PC) em " + str(config_path())
+        )
+    with Hub(config) as hub:
+        yield Pc(hub, config.pc)
+
+
+def _gib(value: object) -> str:
+    """Bytes as GiB with one decimal, or a dash when the PC did not send it."""
+    try:
+        size = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return "—"
+    return f"{size / 1024 / 1024 / 1024:.1f} GiB".replace(".", ",")
+
+
+def _uptime(seconds: object) -> str:
+    try:
+        total = int(seconds)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return "—"
+    days, rest = divmod(max(total, 0), 86_400)
+    hours, rest = divmod(rest, 3_600)
+    minutes = rest // 60
+    if days:
+        return f"{days} d {hours} h"
+    if hours:
+        return f"{hours} h {minutes} min"
+    return f"{minutes} min"
 
 
 def _skew_warning(server_time: object) -> str:
@@ -496,14 +534,125 @@ def agenda_update(
 
 
 # ---------------------------------------------------------------------------
+# PC tools (signed commands over the hub relay)
+# ---------------------------------------------------------------------------
+@mcp.tool()
+def pc_status() -> str:
+    """Check the PC: on, how long, memory, disk, address, commands allowed.
+
+    Use it when the user asks whether the computer is on, before asking it to
+    show anything, or when a `pc_notify` failed and the reason is not obvious.
+    """
+    try:
+        with _pc() as pc:
+            answer = pc.status()
+    except ConfigError as exc:
+        return f"PC não configurado: {exc}"
+    except (PcError, HubError) as exc:
+        return f"PC indisponível: {exc}"
+
+    if not answer.ok:
+        return f"o PC recusou o status: {answer.error or 'sem motivo informado'}"
+
+    data = answer.data
+    name = data.get("deviceName") or pc.device_id
+    host = data.get("hostname") or "?"
+    system = " ".join(
+        str(part)
+        for part in (data.get("os"), data.get("osVersion"), data.get("arch"))
+        if part
+    )
+    user = data.get("user") or "?"
+    memory = (
+        f"{_gib(data.get('memoryFreeBytes'))} livres de "
+        f"{_gib(data.get('memoryTotalBytes'))}"
+        if data.get("memoryTotalBytes")
+        else "—"
+    )
+    commands = (
+        "habilitados"
+        if data.get("commandsEnabled")
+        else "desligados no PC (falta ~/.config/atena-sync/commands.pub)"
+    )
+    lines = [
+        f"PC {name} no ar ({host})",
+        f"sistema: {system or '—'} · usuário {user}",
+        f"ligado há {_uptime(data.get('uptimeSeconds'))}"
+        + (
+            f" · carga {data.get('loadAverage1'):.2f}".replace(".", ",")
+            if isinstance(data.get("loadAverage1"), (int, float))
+            else ""
+        ),
+        f"memória: {memory}",
+        f"disco dos dados: {_gib(data.get('dataDirFreeBytes'))} livres",
+        f"rede: {data.get('lanIp') or 'sem endereço LAN'}",
+        f"comandos: {commands}",
+    ]
+    return "\n".join(lines)
+
+
+@mcp.tool()
+def pc_notify(title: str, body: str = "", urgency: str = "normal") -> str:
+    """Show a desktop notification on the PC.
+
+    Use it to deliver something the user asked for on the computer screen —
+    an address, a reminder, the result of a lookup — instead of reading it out
+    twice.
+
+    Args:
+        title: the bold first line.
+        body: the text under it.
+        urgency: "low", "normal" or "critical", as the desktop understands it.
+    """
+    clean_title = (title or "").strip()
+    if not clean_title:
+        return "não notifiquei o PC: falta o título"
+    try:
+        with _pc() as pc:
+            answer = pc.notify(clean_title, body or "", urgency)
+    except ConfigError as exc:
+        return f"PC não configurado: {exc}"
+    except (PcError, HubError) as exc:
+        return f"não notifiquei o PC: {exc}"
+
+    if not answer.ok:
+        return f"não notifiquei o PC: {answer.error or 'sem motivo informado'}"
+    return f"notificação enviada ao PC: {clean_title!r}"
+
+
+# ---------------------------------------------------------------------------
 # entry point
 # ---------------------------------------------------------------------------
 _USAGE = """atena-mcp — ponte MCP entre o Jarvis e o Atena Hub
 
-  atena-mcp            inicia o servidor (stdio, o que o Jarvis chama)
-  atena-mcp --check    confere configuração e conexão com o hub
-  atena-mcp --version  mostra a versão
+  atena-mcp              inicia o servidor (stdio, o que o Jarvis chama)
+  atena-mcp --gen-keys   cria o par Ed25519 dos comandos ao PC
+  atena-mcp --check      confere configuração e conexão com o hub
+  atena-mcp --version    mostra a versão
 """
+
+
+def _gen_keys() -> int:
+    try:
+        key_file, pub_file, created = sign.generate()
+        private = sign.load_private(key_file)
+    except sign.SigningError as exc:
+        print(f"chave: {exc}")
+        return 1
+
+    print(f"chave privada: {key_file} {'(criada agora)' if created else '(já existia)'}")
+    print(f"chave pública: {pub_file}")
+    print()
+    print("Copie o bloco abaixo para o PC, em ~/.config/atena-sync/commands.pub:")
+    print()
+    print(sign.public_pem(private).decode("ascii").rstrip())
+    print()
+    print(
+        "Depois, no config.toml deste lado, aponte o PC:\n"
+        "  [pc]\n"
+        "  device_id = \"<id do atena-sync do PC>\""
+    )
+    return 0
 
 
 def _self_check() -> int:
@@ -527,6 +676,38 @@ def _self_check() -> int:
     hosted = ", ".join(str(item.get("name") or item.get("id")) for item in tools.get("tools") or [])
     print(f"conexão: ok — notas {stats.get('notes', 0)}, cursor {stats.get('cursor', 0)}")
     print(f"ferramentas: {hosted or 'nenhuma'}")
+    return _self_check_pc(config)
+
+
+def _self_check_pc(config) -> int:
+    """Report the PC lane; a PC that is off does not fail the hub check."""
+    if config.pc is None:
+        print("pc: sem [pc].device_id — os comandos ao PC ficam desligados")
+        return 0
+
+    print(f"pc: {config.pc.device_id} (resposta em {config.pc.reply_to}.relay)")
+    try:
+        sign.load_private(config.pc.key_file)
+    except sign.SigningError as exc:
+        print(f"pc chave: {exc}")
+        return 1
+    print(f"pc chave: {config.pc.key_file or sign.default_key_file()}")
+
+    # The daemon polls its inbox every 5 s on Wi-Fi (30 s on cellular), so a
+    # command can legitimately sit in the queue that long. A check tighter than
+    # one poll interval reports a false failure.
+    try:
+        with Hub(config) as hub:
+            answer = Pc(hub, config.pc).status(timeout=15.0)
+    except (PcError, HubError) as exc:
+        print(f"pc conexão: {exc}")
+        return 1
+
+    if not answer.ok:
+        print(f"pc conexão: o PC recusou — {answer.error or 'sem motivo'}")
+        return 1
+    name = answer.data.get("deviceName") or config.pc.device_id
+    print(f"pc conexão: ok — {name} ligado há {_uptime(answer.data.get('uptimeSeconds'))}")
     return 0
 
 
@@ -538,6 +719,8 @@ def main(argv: list[str] | None = None) -> int:
 
         print(f"atena-mcp {__version__}")
         return 0
+    if "--gen-keys" in args:
+        return _gen_keys()
     if "--check" in args:
         return _self_check()
     if args and args[0] in {"-h", "--help"}:

@@ -23,14 +23,19 @@ contrato REST que o celular e o desktop usam.
 | `agenda_list` | listar eventos numa janela de tempo |
 | `agenda_create` | **criar** evento (início, fim, dia inteiro, local) |
 | `agenda_update` | **alterar** um evento pelo `uuid` |
+| `pc_status` | o PC está ligado? há quanto tempo, memória, disco, IP, se aceita comandos |
+| `pc_notify` | mostrar uma notificação no desktop do PC |
 
-Por baixo, três rotas do hub:
+Por baixo, as rotas do hub:
 
 | Rota | Uso aqui |
 | --- | --- |
 | `GET /api/v1/tools/jotter/notes[/{uuid}]` | leitura (busca, `limit` 1–500) |
 | `POST /api/v1/sync` | escrita de nota; é o stream do Jotter, com LWW |
 | `POST /api/v1/tools/agenda/sync` | leitura e escrita de eventos |
+| `POST /api/v1/relay/{deviceId}` | entregar um comando assinado ao PC |
+| `GET /api/v1/relay/{deviceId}?since=` | buscar a resposta do PC |
+| `DELETE /api/v1/relay/{deviceId}?through=` | confirmar o que já foi lido |
 
 Autenticação: `Authorization: Bearer <token>`, sempre. O token aparece no log do
 container do hub na primeira subida.
@@ -74,6 +79,10 @@ absoluto — copie de lá.
 | `ATENA_HUB_TOKEN` | do arquivo | token do hub |
 | `ATENA_MCP_DEVICE_ID` | `jarvis` | id estável que o hub usa só para registrar o dispositivo |
 | `ATENA_MCP_DEVICE_NAME` | `Jarvis` | nome que aparece na lista de dispositivos do hub |
+| `ATENA_MCP_PC_DEVICE` | do arquivo | id de relay do PC (o mesmo do `atena-sync`); sem ele as `pc_*` ficam desligadas |
+| `ATENA_MCP_PC_REPLY_TO` | `jarvis-mcp` | inbox própria onde a resposta do PC é lida |
+| `ATENA_MCP_PC_TIMEOUT` | `25` | segundos de espera pela resposta antes de dizer "não respondeu" |
+| `ATENA_MCP_PC_KEY` | `commands.key` | chave privada Ed25519 dos comandos |
 
 Ambiente vence o arquivo. O arquivo é `$XDG_CONFIG_HOME/atena-mcp/config.toml`
 (`~/.config/...` por padrão):
@@ -101,6 +110,51 @@ No Jarvis, o servidor entra em `mcp.json`, na seção `mcpServers` — veja
 
 Depois de salvar, reinicie o Jarvis (ou reconecte o servidor MCP na tela de
 plugins): as ferramentas aparecem no brain sem reiniciar nada mais.
+
+## Comandar o PC
+
+O Jarvis pode rodar só no servidor e ainda assim mexer no PC: o hub é o ponto de
+encontro, e o `atena-sync` do desktop é o executor. Não há VPN nem porta aberta —
+este processo deixa um frame na fila `<deviceId>.relay` do hub e o daemon, que
+já faz poll a cada 5 s, executa e responde.
+
+O transporte é o hub, mas **quem autoriza é a assinatura**: cada comando sai
+assinado com Ed25519 e o PC só executa o que verificar com a pública que ele
+tem. Um token do hub vazado enche a fila — não roda nada.
+
+```bash
+# 1. no servidor (uma vez): cria commands.key + commands.pub
+atena-mcp --gen-keys
+
+# 2. no PC: a chave pública, no lugar que o atena-sync lê
+install -Dm644 commands.pub ~/.config/atena-sync/commands.pub
+```
+
+```toml
+[pc]
+# id do atena-sync do PC (o `hub_status` lista os dispositivos)
+device_id = "xx_home"
+# inbox desta ponte; deixe o padrão para não disputar com outros leitores
+reply_to = "jarvis-mcp"
+timeout_seconds = 25
+```
+
+O comando vai com `ts` (epoch ms) e um `id` de uuid; o daemon recusa o que
+estiver mais de 4 minutos fora do relógio dele e descarta `id` repetido — as
+duas coisas fecham a janela de replay de um frame que ficou na fila. Detalhes do
+frame em [`../atena-sync/CONTRACT.md`](../atena-sync/CONTRACT.md).
+
+**Latência.** O daemon não é avisado: ele busca a fila no ciclo dele, a cada
+**1 s** no Wi-Fi (`ATENA_SYNC_INBOX_POLL_MS` no PC) e 30 s no celular. Então uma
+resposta leva ~1 s em casa; fora do Wi-Fi o canal nem faz poll, e o
+`timeout_seconds` (padrão 25 s) existe para o caso de o PC estar dormindo.
+
+Sem `commands.pub` no PC o canal fica inerte (o log diz `relay commands idle`) e
+o `pc_status` acaba em "o PC não respondeu em 25 s" — o resto do sync não muda.
+
+```bash
+atena-mcp --check   # mostra o hub, a chave e se o PC respondeu agora
+```
 
 ## Usar
 
@@ -130,6 +184,9 @@ atena-mcp --check
 - **Não resolve conflito a favor do Jarvis.** O desempate é por `updatedTime`
   (LWW): relógio adiantado ganha. As ferramentas avisam quando a máquina está
   mais de 2 minutos fora do horário do hub.
+- **Não executa comando arbitrário no PC.** A lista de ações é fechada
+  (`status`, `notify`) e vive no `atena-sync`; não existe shell, script nem
+  caminho de arquivo. Cada ação nova é uma decisão explícita nos dois lados.
 
 ## No servidor
 
@@ -142,10 +199,12 @@ passo a passo (imagem derivada, Secret e `mcp.json` no volume) está em
 ```
 atena-mcp/
 ├── src/atena_mcp/
-│   ├── config.py    fonte da URL/token (ambiente, depois arquivo)
+│   ├── config.py    fonte da URL/token e do PC (ambiente, depois arquivo)
 │   ├── hub.py       cliente HTTP do hub (rotas, erro legível, sem retry)
+│   ├── pc.py        comandos assinados ao PC, pela fila de relay do hub
+│   ├── sign.py      par Ed25519: assina aqui, o PC só verifica
 │   ├── times.py     epoch ms ↔ ISO 8601, dia inteiro, fuso local
-│   └── server.py    servidor MCP: as sete ferramentas + --check
+│   └── server.py    servidor MCP: as nove ferramentas + --check/--gen-keys
 ├── tests/           testes offline, com um hub falso em thread
 ├── deploy/          imagem derivada e mcp.json do pod
 ├── install.sh       instala/atualiza/remove no $HOME
@@ -155,7 +214,9 @@ atena-mcp/
 ## Testes
 
 Não tocam na rede: sobem um hub falso e conferem o contrato (nomes em camelCase,
-cursor no create, dia inteiro no fuso local, merge do update).
+cursor no create, dia inteiro no fuso local, merge do update). O canal do PC tem
+testes próprios — assinatura conferida com a pública, correlação por `id`, ack
+da fila e timeout — com um relay falso em memória e um "PC" que é um callback.
 
 ```bash
 cd atena-mcp
@@ -179,6 +240,10 @@ antiga).
 | Conflito estranho de horário | relógio da máquina fora do horário do hub — o aviso aparece na resposta |
 | `No module named 'mcp.server.fastmcp'` | alguém instalou o SDK 2.x por fora (pip global); o `./install.sh` fixa `mcp<2`, que é o API que o Jarvis 6.x usa |
 | `ModuleNotFoundError` em `pydantic_core` ao chamar o atalho | `PYTHONPATH` do Jarvis chegou ao processo filho; o launcher gerado pelo `install.sh` limpa isso — rode o install de novo se o arquivo foi substituído |
+| `nenhum PC configurado` | falta `[pc].device_id` no `config.toml` |
+| `o PC (…) não respondeu em 25 s` | PC desligado, `atena-sync` parado, ou sem `~/.config/atena-sync/commands.pub` (aí o daemon descarta em silêncio) |
+| `o PC recusou …` com motivo do daemon | ação desconhecida ou `notify-send`/D-Bus ausente na sessão do PC |
+| Resposta leva ~1 s mesmo com a rede boa | é o poll do daemon; ajuste `ATENA_SYNC_INBOX_POLL_MS` no PC (piso 250) |
 
 ## Licença
 

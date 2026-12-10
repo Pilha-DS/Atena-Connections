@@ -69,7 +69,41 @@ kubectl -n jarvis rollout status deployment/jarvis
 O `command` é `/app/bin/atena-mcp` (caminho absoluto, dentro do `PATH` da
 imagem base). Nada de url nem token ali: o filho herda o ambiente do pod.
 
-## 5. Conferir antes de confiar
+## 5. Comandar o PC (opcional)
+
+Se você quer que o Jarvis do pod mexa no seu desktop, o caminho é a fila de
+relay do hub — nada de VPN. Duas peças: a **chave privada** aqui e a **pública**
+no PC.
+
+A chave privada precisa **sobreviver ao restart do pod**, senão a pública que o
+PC tem deixa de valer. Por isso ela vai para o volume (`/app/data`), não para o
+`$HOME` efêmero:
+
+```bash
+kubectl -n jarvis exec deploy/jarvis -- \
+  sh -c 'ATENA_MCP_PC_KEY=/app/data/commands.key atena-mcp --gen-keys'
+```
+
+A saída imprime o bloco `-----BEGIN PUBLIC KEY-----`: copie para o PC em
+`~/.config/atena-sync/commands.pub` e reinicie o `atena-sync` de lá.
+
+Depois, aponte o PC para a ponte (o id é o que o `/stats` do hub lista para o
+`atena-sync`):
+
+```bash
+kubectl -n jarvis patch secret jarvis-secrets --type merge -p \
+  "{\"stringData\":{\"ATENA_MCP_PC_DEVICE\":\"xx_home\",\"ATENA_MCP_PC_KEY\":\"/app/data/commands.key\"}}"
+kubectl -n jarvis rollout restart deployment/jarvis
+```
+
+Sem `ATENA_MCP_PC_DEVICE` as ferramentas `pc_*` só dizem que falta configurar —
+as de notas e agenda continuam funcionando.
+
+O frame que chega ao PC é assinado e a assinatura é conferida **lá**: um token
+do hub vazado enche a fila, não executa nada. O contrato está em
+[`../../../atena-sync/CONTRACT.md`](../../../atena-sync/CONTRACT.md).
+
+## 6. Conferir antes de confiar
 
 ```bash
 kubectl -n jarvis exec deploy/jarvis -- atena-mcp --check
@@ -78,7 +112,8 @@ kubectl -n jarvis exec deploy/jarvis -- atena-mcp --check
 Espera-se `conexão: ok` e a contagem de notas. Se falhar com "não respondeu",
 o pod não alcança o hub: teste com `kubectl -n jarvis exec deploy/jarvis --
 curl -sS "$ATENA_HUB_URL/api/v1/tools"` (401 é bom sinal: chegou e o token que
-está errado; timeout é rede).
+está errado; timeout é rede). Com o PC configurado, a mesma saída termina em
+`pc conexão: ok — … ligado há …`.
 
 Depois disso, no chat do Jarvis:
 

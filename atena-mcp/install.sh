@@ -87,6 +87,19 @@ token = "COLE_O_TOKEN_AQUI"
 # Como o hub chama este cliente na lista de dispositivos.
 # device_id = "jarvis"
 # device_name = "Jarvis"
+
+# O PC que este Jarvis pode comandar (ferramentas pc_status e pc_notify).
+# O device_id é o mesmo que o atena-sync mostra no PC; sem esta seção as
+# ferramentas pc_* só dizem que falta configurar.
+#
+# Antes de preencher, rode uma vez: atena-mcp --gen-keys
+# Ele cria commands.key/commands.pub (aqui em atena-mcp) e imprime a chave
+# pública para copiar no PC, em ~/.config/atena-sync/commands.pub.
+#
+# [pc]
+# device_id = "xx_home"
+# reply_to = "jarvis-mcp"
+# timeout_seconds = 25
 EOF
     chmod 600 "$CONFIG"
     ok "config criado: $CONFIG (chmod 600)"
@@ -156,6 +169,16 @@ do_install() {
 
     write_config_skeleton
 
+    # Idempotente: com a chave existente ele só reimprime a pública. Rodar
+    # depois de `write_launcher` para usar o mesmo wrapper do Jarvis.
+    step "chave dos comandos ao PC"
+    if keys_output="$("$LINK" --gen-keys 2>&1)"; then
+        printf '%s\n' "$keys_output" | sed 's/^/  /'
+    else
+        fail "não consegui gerar a chave: $keys_output"
+        return 1
+    fi
+
     if [[ ":$PATH:" != *":$BIN_DIR:"* ]]; then
         note "$BIN_DIR não está no PATH desta sessão; o mcp.json usa o caminho absoluto, então funciona"
     fi
@@ -163,6 +186,7 @@ do_install() {
     print_mcp_snippet
     step "próximo passo"
     note "edite $CONFIG (url e token) e rode: $0 --check"
+    note "para comandar o PC: copie $CONFIG_DIR/commands.pub para o PC e preencha [pc]"
 }
 
 do_check() {
@@ -198,6 +222,13 @@ do_check() {
     else
         fail "config ausente em $CONFIG — rode ./install.sh"
         problems=1
+    fi
+
+    if [[ -f "$CONFIG_DIR/commands.key" ]]; then
+        ok "chave dos comandos: $CONFIG_DIR/commands.key"
+        note "no PC ela precisa estar como ~/.config/atena-sync/commands.pub"
+    else
+        note "sem chave de comandos — rode ./install.sh ou $LINK --gen-keys"
     fi
 
     if [[ "$problems" -ne 0 ]]; then
@@ -238,8 +269,12 @@ do_uninstall() {
     if [[ "$purge" -eq 1 ]]; then
         step "removendo o config (o token vai junto)"
         rm -f "$CONFIG"
+        # A chave privada dos comandos ao PC também é segredo: só sai no purge.
+        # O `commands.pub` copiado no PC continua lá — apague-o à mão.
+        rm -f "$CONFIG_DIR/commands.key" "$CONFIG_DIR/commands.pub"
         rmdir "$CONFIG_DIR" 2>/dev/null || true
-        ok "removido: $CONFIG"
+        ok "removido: $CONFIG e as chaves em $CONFIG_DIR"
+        note "se você copiou commands.pub para algum PC, apague-o lá também"
     else
         note "config preservado em $CONFIG (use --uninstall --purge para apagar)"
     fi

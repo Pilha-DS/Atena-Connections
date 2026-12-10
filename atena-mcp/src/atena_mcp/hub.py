@@ -1,6 +1,6 @@
 """The hub's HTTP API, wrapped in the few calls the tools need.
 
-Three endpoints matter (all under ``/api/v1``, authenticated with
+Endpoints matter (all under ``/api/v1``, authenticated with
 ``Authorization: Bearer <token>``):
 
 * ``GET  /tools``                      — discovery: which tools the hub hosts
@@ -8,11 +8,16 @@ Three endpoints matter (all under ``/api/v1``, authenticated with
 * ``GET  /tools/jotter/notes``         — read-only notes, with search
 * ``POST /sync``                       — the notes stream (read + write, LWW)
 * ``POST /tools/agenda/sync``          — the agenda stream (read + write, LWW)
+* ``POST|GET|DELETE /relay/{id}``      — mailbox used to command the PC
 
 ``/sync`` is the legacy path kept for the Jotter clients: notes are applied
 only when the pushed ``updatedTime`` is newer, and the same response carries
 everything the caller had not seen. It is therefore both the write path and
 the pull, and that is why creating a note asks for a cheap cursor first.
+
+The relay routes are a dumb queue: the hub never parses the frame, only stores
+it with a size cap, a depth cap and a TTL. That is what lets a signed command
+cross a NAT without anything inside the home network becoming reachable.
 
 Nothing here retries. A hub that is down is a fact the assistant should
 mention, not hide behind a delay.
@@ -187,3 +192,46 @@ class Hub:
     def agenda_events(self) -> list[dict[str, Any]]:
         """Pull every event the hub knows (cursor 0)."""
         return list(self.agenda(cursor=0).get("events") or [])
+
+    # -- relay ------------------------------------------------------------
+    def relay_push(
+        self,
+        to_device: str,
+        kind: str,
+        payload: str,
+        ttl_seconds: int = 60,
+    ) -> None:
+        """Drop one opaque frame in another device's mailbox.
+
+        ``to_device`` is the full inbox name, ``<deviceId>.relay`` — the hub
+        treats it as an id, not as a path segment it adds to.
+        """
+        self._call(
+            "POST",
+            f"/relay/{to_device}",
+            json={
+                "fromDeviceId": self._config.device_id,
+                "toDeviceId": to_device,
+                "kind": kind,
+                "payload": payload,
+                "ttlSeconds": int(ttl_seconds),
+            },
+        )
+
+    def relay_frames(
+        self,
+        inbox: str,
+        since: int = 0,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        """Frames sitting in ``inbox`` after sequence ``since``."""
+        body = self._call(
+            "GET",
+            f"/relay/{inbox}",
+            params={"since": int(since), "limit": int(limit)},
+        )
+        return list(body.get("frames") or [])
+
+    def relay_ack(self, inbox: str, through: int) -> None:
+        """Let the hub drop everything up to ``through`` — else the queue fills."""
+        self._call("DELETE", f"/relay/{inbox}", params={"through": int(through)})
