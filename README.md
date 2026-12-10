@@ -182,6 +182,9 @@ yay -S atena-sync-bin
 # hub (fallback internet)
 cd atena-hub && docker compose up -d --build
 
+# jarvis — desktop no Linux (menu "Dodaios" + `jarvis` no PATH; --uninstall preserva os dados)
+cd PersonalJarvis && ./deploy/install-desktop.sh
+
 # jarvis — imagem do servidor headless (o deploy está em deploy/k8s/README.md)
 cd PersonalJarvis && docker build -f deploy/Dockerfile.server -t pilha-ds/jarvis:6.1.1 deploy
 
