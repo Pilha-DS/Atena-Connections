@@ -40,20 +40,13 @@ kubectl apply -k .
 ## 3. URL e token entram pelo Secret
 
 O Deployment já usa `envFrom: secretRef: jarvis-secrets`, então **toda** chave
-do Secret chega ao pod — e ao processo filho. Recrie o Secret com as duas
-novas (sem perder as que já estão lá):
+do Secret chega ao pod — e ao processo filho. Um `patch` com `stringData`
+acrescenta as duas sem mexer nas que já estão lá (e sem depender de `jq`, que
+o Debian não traz por padrão):
 
 ```bash
-kubectl -n jarvis get secret jarvis-secrets -o json \
-  | jq -r '.data | to_entries[] | "\(.key)=\(.value | @base64d)"' > /tmp/jarvis.env
-
-printf 'ATENA_HUB_URL=%s\n' 'http://atena-hub.local:8080' >> /tmp/jarvis.env
-printf 'ATENA_HUB_TOKEN=%s\n' 'COLE_O_TOKEN' >> /tmp/jarvis.env
-
-kubectl -n jarvis create secret generic jarvis-secrets \
-  --from-env-file=/tmp/jarvis.env --dry-run=client -o yaml \
-  | kubectl apply -f -
-shred -u /tmp/jarvis.env
+kubectl -n jarvis patch secret jarvis-secrets --type merge -p \
+  "{\"stringData\":{\"ATENA_HUB_URL\":\"http://atena-hub.local:8080\",\"ATENA_HUB_TOKEN\":\"COLE_O_TOKEN\"}}"
 ```
 
 `ATENA_HUB_URL` aponta para onde o **pod** alcança o hub — o nome do Service no

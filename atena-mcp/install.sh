@@ -51,6 +51,14 @@ python_ok() {
         fail "o atena-mcp precisa de Python 3.11 ou mais novo ('$PYTHON' é mais antigo)"
         return 1
     fi
+    # Debian e Ubuntu separam o ensurepip do interpretador: sem o pacote, criar
+    # venv falha com "ensurepip is not available", que não diz o que instalar.
+    if ! "$PYTHON" -c 'import ensurepip' >/dev/null 2>&1; then
+        fail "este Python não traz o módulo 'venv' completo"
+        note "no Debian/Ubuntu: sudo apt install python3-venv"
+        note "no RHEL/Fedora:   sudo dnf install python3-libs"
+        return 1
+    fi
     return 0
 }
 
