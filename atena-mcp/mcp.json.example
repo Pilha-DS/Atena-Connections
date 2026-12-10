@@ -1,0 +1,11 @@
+{
+  "_comment": "Cole o bloco de 'mcpServers' no mcp.json do Jarvis (no desktop: ~/.local/share/dodaios/app/mcp.json). Use o caminho absoluto impresso pelo install.sh.",
+  "mcpServers": {
+    "atena-hub": {
+      "command": "/home/SEU_USUARIO/.local/bin/atena-mcp",
+      "args": [],
+      "enabled": true,
+      "description": "Notas e agenda do Atena Hub"
+    }
+  }
+}

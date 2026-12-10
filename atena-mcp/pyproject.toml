@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "atena-mcp"
+version = "0.1.0"
+description = "Ponte MCP entre o Jarvis e o Atena Hub: notas e agenda como ferramentas"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "GPL-3.0-or-later"
+
+# `mcp` is the official SDK; `httpx` is what it already uses for HTTP, declared
+# here because this package calls it directly.
+#
+# `mcp<2` is not cosmetic: 2.x renamed FastMCP to MCPServer and changed the
+# tool API. The Jarvis runtime (published `dodaios`, and the server image) ships
+# the 1.x SDK, so this bridge is written against it — same reasoning as the
+# `openai<3` pin in the Jarvis image.
+dependencies = [
+    "mcp>=1.10,<2",
+    "httpx>=0.27",
+]
+
+[project.scripts]
+atena-mcp = "atena_mcp.server:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
