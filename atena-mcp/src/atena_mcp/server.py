@@ -245,11 +245,12 @@ def note_create(
         return "não criei a nota: falta o título"
 
     now = times.now_ms()
+    clean_category = (category or "").strip()
     note = {
         "uuid": str(uuidlib.uuid4()),
         "title": clean_title,
         "content": content or "",
-        "category": (category or "").strip(),
+        "category": clean_category,
         "createdTime": now,
         "updatedTime": now,
         "isPinned": bool(pinned),
@@ -260,7 +261,13 @@ def note_create(
     }
     try:
         with _client() as hub:
-            result = hub.sync(notes=[note], cursor=hub.notes_cursor())
+            result = hub.sync(
+                notes=[note],
+                cursor=hub.notes_cursor(),
+                # A category the hub does not know would leave the note in a
+                # bucket the Jotter sidebar never draws.
+                categories=[clean_category] if clean_category else [],
+            )
     except (ConfigError, HubError) as exc:
         return f"não criei a nota: {exc}"
 

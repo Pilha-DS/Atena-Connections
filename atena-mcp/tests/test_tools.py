@@ -139,6 +139,7 @@ class NotesTest(HubTestCase):
         note = pushed["notes"][0]
         self.assertEqual(note["title"], "Ideia")
         self.assertEqual(note["category"], "dev")
+        self.assertEqual(pushed["categories"], ["dev"])
         self.assertEqual(note["updatedTime"], note["createdTime"])
         self.assertFalse(note["isTrashed"])
         self.assertTrue(note["uuid"])

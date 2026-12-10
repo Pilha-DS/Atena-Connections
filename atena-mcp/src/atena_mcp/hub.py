@@ -133,15 +133,26 @@ class Hub:
     def note(self, uuid: str) -> dict[str, Any]:
         return self._call("GET", f"/tools/jotter/notes/{uuid}")
 
-    def sync(self, notes: Iterable[dict] = (), cursor: int = 0) -> dict[str, Any]:
-        """Push notes into the shared stream, pulling whatever is newer."""
+    def sync(
+        self,
+        notes: Iterable[dict] = (),
+        cursor: int = 0,
+        categories: Iterable[str] = (),
+    ) -> dict[str, Any]:
+        """Push notes into the shared stream, pulling whatever is newer.
+
+        ``categories`` only *adds* to the hub's list (an unknown name gets
+        inserted, a known one is ignored) — it never removes anything, so
+        sending a note's category keeps the Jotter sidebar in step without
+        touching the rest.
+        """
         payload = {
             "cursor": int(cursor),
             "deviceId": self._config.device_id,
             "deviceName": self._config.device_name,
             "notes": list(notes),
             "deletions": [],
-            "categories": [],
+            "categories": [name for name in categories if name],
         }
         return self._call("POST", "/sync", json=payload)
 
