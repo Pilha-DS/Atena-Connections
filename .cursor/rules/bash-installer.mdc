@@ -1,6 +1,6 @@
 ---
-description: Scripts bash e instalador — segurança, idempotência, uninstall e sincronia com o que a mudança exige
-alwaysApply: true
+description: Scripts bash e instalador — segurança, idempotência, uninstall e sincronia com o que a mudança exige. Consulte antes de escrever/altear .sh, install.sh, .desktop, unit systemd ou qualquer mudança que exija atualizar o instalador.
+alwaysApply: false
 ---
 
 # Scripts e instalador

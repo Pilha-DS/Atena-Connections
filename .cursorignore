@@ -1,0 +1,39 @@
+# Artefatos de build e caches - nao entram no contexto do agente.
+# Sao ~1,2 GB e ~52 mil arquivos no monorepo; nada disso e fonte.
+**/build/
+**/.gradle/
+**/.kotlin/
+**/dist/
+**/captures/
+**/.idea/
+**/.clangd/
+**/Intermediate/
+**/Binaries/
+**/Saved/
+**/DerivedDataCache/
+node_modules/
+**/__pycache__/
+**/.venv/
+
+# Binarios
+**/*.apk
+**/*.aab
+**/*.jar
+**/*.aar
+**/*.so
+**/*.bin
+**/*.hprof
+**/*.class
+
+# Banco local e logs
+**/*.db
+**/*.db-wal
+**/*.db-shm
+**/*.log
+
+# Configuracao local e segredos (nunca vao para o contexto)
+**/local.properties
+**/.env
+**/.env.*
+**/*.jks
+**/*.keystore
