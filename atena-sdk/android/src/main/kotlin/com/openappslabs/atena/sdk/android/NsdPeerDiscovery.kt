@@ -58,6 +58,7 @@ class NsdPeerDiscovery(
             port = this@NsdPeerDiscovery.port
             setAttribute("deviceId", deviceId)
             setAttribute("deviceName", deviceName)
+            localIpv4()?.let { setAttribute("lanHost", it) }
         }
         val listener = object : NsdManager.RegistrationListener {
             override fun onServiceRegistered(info: NsdServiceInfo) {
@@ -98,7 +99,12 @@ class NsdPeerDiscovery(
                             val peerId = info.attributes["deviceId"]?.toString(Charsets.UTF_8)
                                 ?: info.serviceName
                             if (peerId == deviceId) return
-                            val host = info.host?.hostAddress ?: return
+                            val advertised = info.attributes["lanHost"]
+                                ?.toString(Charsets.UTF_8)
+                                ?.trim()
+                            val host = advertised?.takeIf { it.isNotEmpty() && it.isUsableHost() }
+                                ?: usableHost(info.host)
+                                ?: return
                             val name = info.attributes["deviceName"]?.toString(Charsets.UTF_8)
                                 ?: info.serviceName
                             val peer = DiscoveredPeer(
@@ -133,6 +139,26 @@ class NsdPeerDiscovery(
         registration?.let { runCatching { manager.unregisterService(it) } }
         discovery = null
         registration = null
+    }
+
+    /** Wi-Fi/Ethernet IPv4, skipping loopback, link-local and virtual bridges. */
+    private fun localIpv4(): String? = runCatching {
+        java.net.NetworkInterface.getNetworkInterfaces()?.toList()
+            ?.asSequence()
+            ?.filter { it.isUp && !it.isLoopback }
+            ?.flatMap { it.inetAddresses.toList().asSequence() }
+            ?.filterIsInstance<java.net.Inet4Address>()
+            ?.firstOrNull { !it.isLoopbackAddress && !it.isLinkLocalAddress }
+            ?.hostAddress
+    }.getOrNull()
+
+    private fun String.isUsableHost(): Boolean =
+        !startsWith("fe80:", ignoreCase = true) && !startsWith("[fe80:", ignoreCase = true)
+
+    private fun usableHost(address: java.net.InetAddress?): String? = when {
+        address == null -> null
+        address is java.net.Inet6Address && address.isLinkLocalAddress -> null
+        else -> address.hostAddress
     }
 
     companion object {

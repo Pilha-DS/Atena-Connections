@@ -41,21 +41,29 @@ class JmDnsPeerDiscovery(
             val address = lanIpv4() ?: InetAddress.getLocalHost()
             val dns = JmDNS.create(address, deviceName)
             jmdns = dns
+            // The TXT record carries the Wi-Fi/Ethernet IPv4 on purpose:
+            // resolvers often pick the AAAA (sometimes a link-local one) when
+            // both families are published, and that route may not work.
+            val advertisedHost = (address as? java.net.Inet4Address)
+                ?.takeIf { !it.isLoopbackAddress }
+                ?.hostAddress
+            val props = buildMap {
+                put("deviceId", deviceId)
+                put("deviceName", deviceName)
+                put("version", VERSION)
+                if (!advertisedHost.isNullOrBlank()) put("lanHost", advertisedHost)
+            }
             val info = ServiceInfo.create(
                 serviceType,
                 "atena-sdk-$deviceId",
                 port,
                 0,
                 0,
-                mapOf(
-                    "deviceId" to deviceId,
-                    "deviceName" to deviceName,
-                    "version" to VERSION
-                )
+                props
             )
             dns.registerService(info)
             dns.addServiceListener(serviceType, listener)
-            log.info("mDNS advertising {} on {}:{}", deviceName, address.hostAddress, port)
+            log.info("mDNS advertising {} on {}:{}", deviceName, advertisedHost ?: address.hostAddress, port)
         } catch (error: Exception) {
             running.set(false)
             log.warn("mDNS unavailable: {}", error.message)
@@ -70,6 +78,23 @@ class JmDnsPeerDiscovery(
             ?.filterIsInstance<java.net.Inet4Address>()
             ?.firstOrNull { !it.isLoopbackAddress && !it.isLinkLocalAddress }
     }.getOrNull()
+
+    /**
+     * A resolver that publishes both A and AAAA may hand back the IPv6 first,
+     * and `fe80::` without a scope is not routable. Prefer a real IPv4, then a
+     * global IPv6, and only fall back to whatever the record carries.
+     */
+    private fun preferredHost(info: ServiceInfo): String? {
+        val addresses = info.inetAddresses?.toList().orEmpty()
+        val ipv4 = addresses.filterIsInstance<java.net.Inet4Address>()
+            .firstOrNull { !it.isLoopbackAddress && !it.isLinkLocalAddress }
+            ?: addresses.filterIsInstance<java.net.Inet4Address>().firstOrNull()
+        val ipv6 = addresses.filterIsInstance<java.net.Inet6Address>()
+            .firstOrNull { !it.isLinkLocalAddress && !it.isLoopbackAddress }
+        return (ipv4 ?: ipv6)?.hostAddress
+            ?: info.hostAddresses.firstOrNull { it.isNotBlank() && !it.contains(':') }
+            ?: info.hostAddresses.firstOrNull { it.isNotBlank() }
+    }
 
     private val listener = object : ServiceListener {
         override fun serviceAdded(event: ServiceEvent) {
@@ -87,8 +112,8 @@ class JmDnsPeerDiscovery(
             val info = event.info ?: return
             val peerId = info.getPropertyString("deviceId") ?: return
             if (peerId == deviceId) return
-            val host = info.inetAddresses.firstOrNull()?.hostAddress
-                ?: info.hostAddresses.firstOrNull()
+            val host = info.getPropertyString("lanHost")?.trim()?.takeIf { it.isNotEmpty() }
+                ?: preferredHost(info)
                 ?: return
             val peerPort = if (info.port > 0) info.port else port
             val name = info.getPropertyString("deviceName") ?: peerId

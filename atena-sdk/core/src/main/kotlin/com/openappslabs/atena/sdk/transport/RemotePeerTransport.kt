@@ -7,6 +7,7 @@
 package com.openappslabs.atena.sdk.transport
 
 import com.openappslabs.atena.sdk.discovery.DiscoveredPeer
+import com.openappslabs.atena.sdk.discovery.httpBaseUrl
 import com.openappslabs.atena.sdk.hub.HubRendezvousClient
 import com.openappslabs.atena.sdk.model.AppStreamDto
 import com.openappslabs.atena.sdk.model.AppStreamListResponse
@@ -112,7 +113,7 @@ class RemotePeerTransport(
         val published = endpointOf(peer.deviceId)?.trim().orEmpty()
         return when {
             published.startsWith("http") -> published.trimEnd('/')
-            peer.host.isNotBlank() && peer.port > 0 -> "http://${peer.host}:${peer.port}"
+            peer.host.isNotBlank() && peer.port > 0 -> httpBaseUrl(peer.host, peer.port)
             else -> null
         }
     }

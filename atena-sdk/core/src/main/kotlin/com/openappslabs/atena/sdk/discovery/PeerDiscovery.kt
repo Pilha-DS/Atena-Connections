@@ -17,7 +17,23 @@ data class DiscoveredPeer(
     val lastSeenAt: Long = System.currentTimeMillis(),
     val latencyMs: Long? = null
 ) {
-    fun baseUrl(): String = "http://$host:$port"
+    fun baseUrl(): String = httpBaseUrl(host, port)
+}
+
+/**
+ * Builds an HTTP base URL for a peer. Discovery can hand back an IPv6 literal
+ * (sometimes a link-local one without a scope), and `http://fe80::1:18766` is
+ * not a valid URL: the host has to be bracketed.
+ */
+fun httpBaseUrl(host: String, port: Int): String {
+    val trimmed = host.trim()
+    val bracketed = when {
+        trimmed.isEmpty() -> trimmed
+        trimmed.startsWith("[") -> trimmed
+        trimmed.contains(':') -> "[$trimmed]"
+        else -> trimmed
+    }
+    return "http://$bracketed:$port"
 }
 
 /**
