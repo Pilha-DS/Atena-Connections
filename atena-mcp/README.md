@@ -49,6 +49,28 @@ container do hub na primeira subida.
 Rede só na instalação (o `pip` busca o SDK do MCP). O uso em si não depende de
 internet, só do hub.
 
+## Alternativa local (sem hub)
+
+O fork do [Vicinae](../vicinae) lê e grava as mesmas bases dos apps e expõe
+notas, agenda e arquivos por `vicinae mcp`. Não depende do hub:
+
+```
+Jarvis ── (stdio, JSON-RPC) ──> vicinae mcp ──> ~/.local/share/jotter/jotter_db
+                                             └─> ~/.local/share/agenda/agenda.db
+```
+
+| | `atena-mcp` | `vicinae mcp` |
+| --- | --- | --- |
+| Hub no ar | obrigatório | não precisa |
+| Notas | `notes_search`, `note_get`, `note_create` | `notes_search`, `notes_read`, `notes_create`, `notes_update`, `notes_delete` |
+| Agenda | `agenda_list`, `agenda_create`, `agenda_update` | `agenda_search`, `agenda_read`, `agenda_create`, `agenda_update`, `agenda_delete` |
+| Ligar/notificar o PC | `pc_status`, `pc_notify` | não tem |
+| Busca de arquivos | não tem | `files_search`, `system_open` |
+
+Os dois podem conviver no `mcp.json`: o Jarvis prefixa cada ferramenta com o
+servidor (`vicinae/notes_search`, `atena-hub/notes_search`). Se o hub estiver
+fora do ar, deixe `enabled: false` no `atena-hub` — as chamadas falhariam.
+
 ## Instalar
 
 ```bash

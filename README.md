@@ -14,7 +14,7 @@ qualquer um deles sem tocar nos outros.
 | [`atena-mcp/`](atena-mcp) | **Atena MCP** | Ponte MCP que dá ao Jarvis as notas do Jotter e a agenda do hub como ferramentas (buscar, criar, alterar), no desktop e no pod | Python, MCP, HTTP |
 | [`PersonalJarvis/`](PersonalJarvis) | **Jarvis** | Super-app de agentes (fork do [Personal Jarvis / Dodaios](https://github.com/Dodaios/Dodaios)): IDE com vários CLIs de código lado a lado, agentes persistentes com memória, voz, plugins/MCP e rotinas; sobe headless como servidor web, com deploy em Kubernetes em [`deploy/k8s`](PersonalJarvis/deploy/k8s) | Python, FastAPI, Docker, Kubernetes |
 | [`atena-sdk/`](atena-sdk) | **Atena SDK** | Núcleo compartilhado dos três métodos de sync (protocolo, store, replicação, rotas de peer, cliente do Hub), seleção de transporte por peso com histerese/cooldown + descoberta NSD (Android) e mDNS (JVM); publicado como artefato em `mavenLocal` | Kotlin multiplataforma, Ktor, kotlinx.serialization |
-| [`vicinae/`](vicinae) | **@Search** | Launcher de desktop (fork do [Vicinae](https://vicinae.com)), versionado em repositório próprio | C++23, Qt 6, QML |
+| [`vicinae/`](vicinae) | **@Search** | Launcher de desktop (fork do [Vicinae](https://vicinae.com)), versionado em repositório próprio; expõe arquivos, notas do Jotter e agenda do Agenda por `vicinae mcp` | C++23, Qt 6, QML |
 | [`kde/`](kde) | **Atena KDE** | Ajustes versionados do Plasma/Dolphin (esquema de cores AtenaDark) e janela de configurações instalável | Bash, config do KDE, C++/Qt 6 |
 
 `agenda/`, `jotter/`, `docs/`, `kde/`, `vicinae/`, `atena-sync/`, `atena-hub/` e `PersonalJarvis/` são **submódulos**:
