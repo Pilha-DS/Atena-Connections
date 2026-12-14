@@ -98,6 +98,7 @@ class TestSyncServer(
                                 )
                                 PushOutcome.TooLarge -> call.respond(HttpStatusCode.PayloadTooLarge)
                                 PushOutcome.Invalid -> call.respond(HttpStatusCode.BadRequest)
+                                PushOutcome.InvalidSecureEnvelope -> call.respond(HttpStatusCode.BadRequest)
                             }
                         }
                         delete("/{appId}/{atenaId}") {

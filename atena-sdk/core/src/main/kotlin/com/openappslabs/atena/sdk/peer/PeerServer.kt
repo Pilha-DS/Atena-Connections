@@ -40,7 +40,8 @@ class PeerServer(
     private val host: String = "0.0.0.0",
     private val maxBlobBytes: Long = DEFAULT_MAX_BLOB_BYTES,
     private val maxSnapshotBytes: Long = DEFAULT_MAX_SNAPSHOT_BYTES,
-    private val onActivity: ((AppStreamActivity) -> Unit)? = null
+    private val onActivity: ((AppStreamActivity) -> Unit)? = null,
+    private val peerSecurity: com.openappslabs.atena.sdk.security.PeerSecurity? = null
 ) : AutoCloseable {
 
     private val log = LoggerFactory.getLogger(PeerServer::class.java)
@@ -80,6 +81,13 @@ class PeerServer(
                     maxSnapshotBytes = maxSnapshotBytes,
                     onActivity = onActivity
                 )
+                if (peerSecurity != null) {
+                    atenaPeerSecurityRoutes(
+                        prefix = "/v1/security",
+                        security = peerSecurity,
+                        tokenValidator = tokenValidator
+                    )
+                }
             }
         }
         created.start(wait = false)

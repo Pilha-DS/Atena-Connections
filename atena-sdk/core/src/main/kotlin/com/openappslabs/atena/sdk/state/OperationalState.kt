@@ -58,7 +58,9 @@ data class ComponentStatus(
     val bytesReceived: Long = 0L,
     val transitionCount: Long = 0L,
     val networkReason: String? = null,
-    val networkDetail: String? = null
+    val networkDetail: String? = null,
+    /** Security Core state (SECURE, KEY_EXPIRED, DEVICE_REVOKED...), null when security is disabled. */
+    val securityState: String? = null
 )
 
 data class StateTransition(

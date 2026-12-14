@@ -44,6 +44,11 @@ import com.openappslabs.atena.sdk.selection.NetworkFacts
 import com.openappslabs.atena.sdk.selection.NetworkFactsProvider
 import com.openappslabs.atena.sdk.selection.TransportPlan
 import com.openappslabs.atena.sdk.selection.TransportWeights
+import com.openappslabs.atena.sdk.security.SdkSecurityManager
+import com.openappslabs.atena.sdk.security.SecureStreams
+import com.openappslabs.atena.sdk.security.SecurityOptions
+import com.openappslabs.atena.sdk.security.StreamSecurity
+import com.openappslabs.atena.sdk.security.WireStreams
 import com.openappslabs.atena.sdk.state.ActivationReason
 import com.openappslabs.atena.sdk.state.ComponentStatus
 import com.openappslabs.atena.sdk.state.EventDrivenCoordinator
@@ -93,7 +98,9 @@ data class AtenaSyncConfig(
     /** Streams owned by this app; empty means every stream in the replica. */
     val streams: Set<StreamKey> = emptySet(),
     /** Per-application conflict policy and storage; isolated from other apps. */
-    val conflict: ConflictConfig = ConflictConfig()
+    val conflict: ConflictConfig = ConflictConfig(),
+    /** Opt-in Security Core; disabled keeps the LEGACY plaintext behavior. */
+    val security: SecurityOptions = SecurityOptions()
 )
 
 /** Result of one convergence round, surfaced to the app. */
@@ -156,8 +163,24 @@ class AtenaSync(
         ScopedStreams(baseStore, config.streams)
     }
 
+    /** High-level Security Core facade; null when security is disabled (LEGACY). */
+    val security: SdkSecurityManager? = if (config.security.enabled) {
+        SdkSecurityManager(
+            config.security.copy(
+                deviceId = config.security.deviceId.ifBlank { config.deviceId },
+                clock = { clock() }
+            )
+        )
+    } else {
+        null
+    }
+
+    private val secureStreams: SecureStreams? = security?.let { manager ->
+        SecureStreams(raw = scopedStore, manager = manager, clock = clock)
+    }
+
     private val conflictStreams = ConflictAwareStreams(
-        base = scopedStore,
+        base = secureStreams ?: scopedStore,
         deviceId = config.deviceId,
         policies = { policyRegistry.get() },
         conflictStore = conflictStore,
@@ -169,6 +192,19 @@ class AtenaSync(
     )
 
     private val store: AppStreams = conflictStreams
+
+    /** Transport view: outbound reads are ciphertext envelopes; inbound snapshots are verified/opened. */
+    private val transportStore: AppStreams = if (security != null && secureStreams != null) {
+        WireStreams(
+            raw = scopedStore,
+            delegate = conflictStreams,
+            secure = secureStreams,
+            manager = security,
+            clock = clock
+        )
+    } else {
+        conflictStreams
+    }
 
     private val gate = NetworkGate(policy = { config.networkPolicy }, facts = networkFacts)
     private val selector = SyncMethodSelector(weights = { TransportWeights() }, clock = clock)
@@ -472,6 +508,7 @@ class AtenaSync(
             )
             PushOutcome.TooLarge -> ConflictResolutionResult.Failed("snapshot too large")
             PushOutcome.Invalid -> ConflictResolutionResult.Failed("invalid snapshot")
+            PushOutcome.InvalidSecureEnvelope -> ConflictResolutionResult.Failed("invalid secure envelope")
         }
     }
 
@@ -494,6 +531,25 @@ class AtenaSync(
 
     fun snapshot(appId: String = config.appId, atenaId: String): AppStreamDto? =
         conflictStreams.resolvedStream(appId, atenaId) ?: store.read(appId, atenaId)
+
+    // --- Security Core high-level operations ------------------------------
+
+    /** Starts explicit migration of an existing LEGACY stream; no data is sealed yet. */
+    fun beginStreamMigration(appId: String = config.appId, atenaId: String): Boolean =
+        secureStreams?.beginMigration(appId, atenaId) ?: false
+
+    /** Cancels a migration before the first secure write. SECURE is terminal. */
+    fun rollbackStreamMigration(appId: String = config.appId, atenaId: String): Boolean =
+        secureStreams?.rollbackMigration(appId, atenaId) ?: false
+
+    /** Seals the current snapshot, verifies read-back and marks the stream SECURE. */
+    fun completeStreamMigration(appId: String = config.appId, atenaId: String): Boolean =
+        secureStreams?.completeMigration(appId, atenaId) ?: false
+
+    fun streamSecurityProfile(appId: String = config.appId, atenaId: String): String =
+        secureStreams?.profileOf(appId, atenaId)
+            ?: store.read(appId, atenaId)?.securityProfile
+            ?: StreamSecurity.LEGACY
 
     /** Runs one round immediately, bypassing debounce. */
     suspend fun syncNow(reason: ActivationReason = ActivationReason.MANUAL_REQUEST): SyncOutcome {
@@ -831,7 +887,7 @@ class AtenaSync(
         val runtime = embeddedRuntime ?: EmbeddedRuntime(
             deviceId = config.deviceId,
             binding = binding,
-            store = store,
+            store = transportStore,
             weights = { TransportWeights() },
             networkGate = gate,
             onPeerActivity = { activity -> handlePeerActivity(activity) },
@@ -840,7 +896,8 @@ class AtenaSync(
                     notifyChange(ActivationReason.APP_CHANGE)
                 }
             },
-            onPeerFound = { notifyChange(ActivationReason.PEER_DISCOVERED) }
+            onPeerFound = { notifyChange(ActivationReason.PEER_DISCOVERED) },
+            peerSecurity = security?.let { com.openappslabs.atena.sdk.security.PeerSecurity(it) }
         ).also { embeddedRuntime = it }
         return runtime.start()
     }
@@ -868,7 +925,7 @@ class AtenaSync(
             SyncMethods.service(
                 baseUrl = { config.serviceBaseUrl },
                 token = { config.serviceToken },
-                store = store,
+                store = transportStore,
                 networkGate = gate
             ).also { serviceMethod = it }
         } else {
@@ -880,7 +937,7 @@ class AtenaSync(
             SyncMethods.hub(
                 baseUrl = { config.hubBaseUrl },
                 token = { config.hubToken },
-                store = store,
+                store = transportStore,
                 networkGate = gate
             ).also { hubMethod = it }
         } else {
@@ -923,7 +980,11 @@ class AtenaSync(
     }
 
     private fun updateStatus(transform: (ComponentStatus) -> ComponentStatus) {
-        coordinator.updateStatus(transform)
+        coordinator.updateStatus { status ->
+            val next = transform(status)
+            val manager = security
+            if (manager != null) next.copy(securityState = manager.overallSecurityState(clock())) else next
+        }
     }
 
     private fun closeTransports() {

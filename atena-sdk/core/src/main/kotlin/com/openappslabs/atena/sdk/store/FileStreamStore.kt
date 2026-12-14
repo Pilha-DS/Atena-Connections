@@ -107,6 +107,18 @@ class FileStreamStore(
             }
             val updatedAt = request.updatedAt.coerceAtLeast(0L)
             val origin = request.originDeviceId.trim().take(128).ifEmpty { deviceId() }
+            val securityCheck = com.openappslabs.atena.sdk.security.StreamSecurity.check(current, request)
+            when (securityCheck) {
+                com.openappslabs.atena.sdk.security.StreamSecurityCheck.OK -> Unit
+                com.openappslabs.atena.sdk.security.StreamSecurityCheck.INVALID_SECURE_ENVELOPE ->
+                    return@synchronized PushOutcome.InvalidSecureEnvelope
+                com.openappslabs.atena.sdk.security.StreamSecurityCheck.DOWNGRADE_REJECTED ->
+                    return@synchronized if (current != null) {
+                        PushOutcome.Conflict("security downgrade rejected", current)
+                    } else {
+                        PushOutcome.InvalidSecureEnvelope
+                    }
+            }
             if (current != null && !request.force &&
                 !streamWins(updatedAt, origin, current.updatedAt, current.originDeviceId)
             ) {
@@ -120,7 +132,9 @@ class FileStreamStore(
                 updatedAt = updatedAt,
                 origin = origin,
                 deleted = false,
-                data = request.data
+                data = request.data,
+                securityProfile = request.securityProfile,
+                securityVersion = request.securityVersion
             )
             PushOutcome.Applied(readFile(streamFile(appId, atenaId))!!)
         }
@@ -138,7 +152,9 @@ class FileStreamStore(
             updatedAt = maxOf(version ?: 0L, now),
             origin = current.originDeviceId.ifEmpty { deviceId() },
             deleted = true,
-            data = null
+            data = null,
+            securityProfile = current.securityProfile,
+            securityVersion = current.securityVersion
         )
         readFile(streamFile(appId, atenaId))
     }
@@ -153,6 +169,23 @@ class FileStreamStore(
         if (!remote.deleted) {
             val encoded = remote.data?.toString()
             if (encoded != null && encoded.toByteArray(Charsets.UTF_8).size > maxSnapshotBytes) return@synchronized false
+            val securityCheck = com.openappslabs.atena.sdk.security.StreamSecurity.check(
+                existingProfileRaw = current?.securityProfile,
+                existingVersion = current?.securityVersion ?: 0,
+                incomingProfileRaw = remote.securityProfile,
+                incomingVersion = remote.securityVersion,
+                data = remote.data
+            )
+            if (securityCheck != com.openappslabs.atena.sdk.security.StreamSecurityCheck.OK) {
+                return@synchronized false
+            }
+        } else if (current != null) {
+            // Tombstones carry no payload but cannot downgrade a secure stream's profile.
+            if (current.securityProfile == com.openappslabs.atena.sdk.security.StreamSecurity.SECURE &&
+                remote.securityProfile != com.openappslabs.atena.sdk.security.StreamSecurity.SECURE
+            ) {
+                return@synchronized false
+            }
         }
         write(
             appId = remote.appId,
@@ -162,7 +195,9 @@ class FileStreamStore(
             updatedAt = remote.updatedAt,
             origin = remote.originDeviceId.ifEmpty { deviceId() },
             deleted = remote.deleted,
-            data = if (remote.deleted) null else remote.data
+            data = if (remote.deleted) null else remote.data,
+            securityProfile = if (remote.deleted) current?.securityProfile ?: remote.securityProfile else remote.securityProfile,
+            securityVersion = if (remote.deleted) current?.securityVersion ?: remote.securityVersion else remote.securityVersion
         )
         log.debug(
             "app stream {}/{} pulled from {} (updatedAt={})",
@@ -241,7 +276,9 @@ class FileStreamStore(
         updatedAt: Long,
         origin: String,
         deleted: Boolean,
-        data: JsonElement?
+        data: JsonElement?,
+        securityProfile: String = "LEGACY",
+        securityVersion: Int = 0
     ) {
         val file = streamFile(appId, atenaId)
         Files.createDirectories(file.parent)
@@ -254,7 +291,9 @@ class FileStreamStore(
             serverTime = System.currentTimeMillis(),
             originDeviceId = origin,
             deleted = deleted,
-            data = if (deleted) null else data
+            data = if (deleted) null else data,
+            securityProfile = securityProfile,
+            securityVersion = securityVersion
         )
         val tmp = Files.createTempFile(file.parent, ".stream-", ".part")
         Files.write(tmp, json.encodeToString(AppStreamDto.serializer(), dto).toByteArray(Charsets.UTF_8))
@@ -280,7 +319,9 @@ class FileStreamStore(
         sizeBytes = data?.toString()?.toByteArray(Charsets.UTF_8)?.size?.toLong() ?: 0L,
         originDeviceId = originDeviceId,
         deleted = deleted,
-        serverTime = serverTime
+        serverTime = serverTime,
+        securityProfile = securityProfile,
+        securityVersion = securityVersion
     )
 
     private fun key(appId: String, atenaId: String, name: String): String = "$appId\u0000$atenaId\u0000$name"

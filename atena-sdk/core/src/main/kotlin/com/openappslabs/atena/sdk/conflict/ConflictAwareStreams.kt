@@ -462,6 +462,10 @@ class ConflictAwareStreams(
                     restoreRecord(appId, atenaId, previous)
                     PushExecution(outcome, ConflictResolutionResult.Failed("invalid snapshot"))
                 }
+                PushOutcome.InvalidSecureEnvelope -> {
+                    restoreRecord(appId, atenaId, previous)
+                    PushExecution(outcome, ConflictResolutionResult.Failed("invalid secure envelope"))
+                }
             }
         }
     }
@@ -909,6 +913,7 @@ class ConflictAwareStreams(
             is PushOutcome.Conflict -> ConflictResolutionResult.Failed(outcome.reason, stream = outcome.stream)
             PushOutcome.TooLarge -> ConflictResolutionResult.Failed("snapshot too large")
             PushOutcome.Invalid -> ConflictResolutionResult.Failed("invalid snapshot")
+            PushOutcome.InvalidSecureEnvelope -> ConflictResolutionResult.Failed("invalid secure envelope")
         }
 
     private fun boundedOps(existing: List<String>, operationId: String): List<String> {

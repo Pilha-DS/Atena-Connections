@@ -11,7 +11,7 @@ qualquer um deles sem tocar nos outros.
 | [`docs/`](docs) | **Docs** | Biblioteca de documentos sobre a árvore real de arquivos — busca no nome e no conteúdo (OCR), etiquetas hierárquicas, recentes, favoritos e pastas (inclusive as vazias), importar arquivos do PC para o `init`, criar pastas e subpastas pela janela, pasta sugerida por IA (Ollama local ou DeepSeek; o movimento só acontece com confirmação) e a caixa de entrada `init/`, sempre criada e recriada, onde a IA sugere pasta e etiqueta e cria só o que você confirmar | Kotlin, Compose Desktop, Room |
 | [`atena-sync/`](atena-sync) | **Atena Sync** | Daemon local + GUI Compose (Dashboard/Sync/Clipboard/Notificações/Apps); LAN + AP privado + hub; clipboard PC↔celular e notificações do celular no PC; apps em `127.0.0.1:18765`; streams universais (Protocolo v1) replicados entre pares | Kotlin, Ktor, SQLite, Compose |
 | [`atena-hub/`](atena-hub) | **Atena Hub** | Fallback de internet: sync das notas + armazenamento universal + contas/streams do Protocolo v1 + admin (`/admin`) | Kotlin, Ktor, SQLite, Docker |
-| [`atena-sdk/`](atena-sdk) | **Atena SDK** | Núcleo compartilhado dos três métodos de sync com fachada única `AtenaSync` (seleção AUTO/MANUAL, política de rede Wi‑Fi por padrão, fila durável, coordenação por eventos e estados STOPPED/STANDBY/ACTIVE/WAITING), protocolo/store/replicação/rotas de peer/cliente do Hub, seleção de transporte por peso com histerese/cooldown + descoberta NSD (Android) e mDNS (JVM); publicado como artefato em `mavenLocal` | Kotlin multiplataforma, Ktor, kotlinx.serialization |
+| [`atena-sdk/`](atena-sdk) | **Atena SDK** | Núcleo compartilhado dos três métodos de sync com fachada única `AtenaSync` (seleção AUTO/MANUAL, política de rede Wi‑Fi por padrão, fila durável, coordenação por eventos e estados STOPPED/STANDBY/ACTIVE/WAITING), protocolo/store/replicação/rotas de peer/cliente do Hub, Security Core E2EE (`atena-sdk-security`: identidade, envelopes v2, rotação, recuperação e cofre), seleção de transporte por peso com histerese/cooldown + descoberta NSD (Android) e mDNS (JVM); publicado como artefato em `mavenLocal` | Kotlin multiplataforma, Ktor, kotlinx.serialization, BouncyCastle |
 | [`vicinae/`](vicinae) | **@Search** | Launcher de desktop (fork do [Vicinae](https://vicinae.com)), versionado em repositório próprio; expõe arquivos, notas do Jotter e agenda do Agenda por `vicinae mcp` | C++23, Qt 6, QML |
 | [`kde/`](kde) | **Atena KDE** | Ajustes versionados do Plasma/Dolphin (esquema de cores AtenaDark) e janela de configurações instalável | Bash, config do KDE, C++/Qt 6 |
 
@@ -34,7 +34,9 @@ git submodule update --init --recursive
 | `atena-hub/` | [`Pilha-DS/atena-hub`](https://github.com/Pilha-DS/atena-hub) |
 
 O `atena-sdk/` e o `scripts/` continuam versionados direto
-neste repo.
+neste repo. A documentação do Security Core (arquitetura, ciclo de chaves,
+recuperação, migração e modelo de ameaças) fica em
+[`documents/security/`](documents/security).
 
 Os apps são **local-first**. O ponto preferencial de sync é o **Atena Sync**
 (LAN entre aparelhos); o **Atena Hub** fica como fallback de internet. Outras

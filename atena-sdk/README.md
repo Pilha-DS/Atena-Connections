@@ -22,8 +22,19 @@ coordenação orientada a eventos e estados `STOPPED`/`STANDBY`/`ACTIVE`/`WAITIN
 | Módulo | Artefato | O que traz |
 | --- | --- | --- |
 | `:core` | `atena-sdk-core` | Protocolo v1, modelos, `AppStreams`/`BlobBytes`, `FileStreamStore`, transportes, cliente HTTP, rotas de peer, replicação, `HubClient`, política de rede, fila durável, coordenação por eventos e `AtenaSync` |
-| `:jvm` | `atena-sdk-jvm` | Descoberta mDNS (jmDNS) e `JvmNetworkFacts` para desktop |
-| `:android` | `atena-sdk-android` | Descoberta NSD, `AndroidNetworkFacts` (`ConnectivityManager`) e `AtenaSyncWaker` (acorda o daemon local quando necessário) |
+| `:security` | `atena-sdk-security` | Security Core: primitivas BouncyCastle (Ed25519, X25519/HPKE, HKDF, AES-GCM, Argon2id), identidade universal, certificados/grants/revogações, keyring por contexto, rotação, recuperação de uma geração, cofre cifrado, envelopes v2 e armazenamento protegido |
+| `:jvm` | `atena-sdk-jvm` | Descoberta mDNS (jmDNS), `JvmNetworkFacts` e protetor de arquivo `0600` para desktop |
+| `:android` | `atena-sdk-android` | Descoberta NSD, `AndroidNetworkFacts` (`ConnectivityManager`), `AtenaSyncWaker` e protetor Android Keystore |
+
+### Security Core
+
+O módulo `:security` é dependência `api` de `:core`; os apps continuam usando
+apenas `AtenaSync` e nunca recebem chaves. Documentação de arquitetura, ciclo
+de chaves, recuperação, migração e ameaças em
+[`../documents/security/`](../documents/security). Perfis de stream
+(`LEGACY`/`MIGRATING`/`SECURE`) e o envelope v2 estão descritos na seção 13 do
+[`PROTOCOL.md`](../PROTOCOL.md). A migração de dados existentes não é automática
+e a virada para `SECURE` exige aprovação explícita do operador.
 
 Os três métodos:
 

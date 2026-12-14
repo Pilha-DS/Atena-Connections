@@ -125,6 +125,8 @@ fun Route.atenaAppStreamRoutes(
                     call.respond(HttpStatusCode.PayloadTooLarge, ErrorResponse("snapshot too large"))
                 PushOutcome.Invalid ->
                     call.respond(HttpStatusCode.BadRequest, ErrorResponse("invalid contract"))
+                PushOutcome.InvalidSecureEnvelope ->
+                    call.respond(HttpStatusCode.BadRequest, ErrorResponse("invalid secure envelope"))
             }
         }
 

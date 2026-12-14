@@ -464,3 +464,64 @@ usa o mesmo `opId`, então drenar depois de bloquear não duplica conteúdo.
 - A migração dos dados legados (`notes`, `agenda_events`, timers) para streams
   universais é trabalho dos apps, numa fase seguinte, usando o próprio
   `contract`.
+
+---
+
+## 13. Security Core (aditivo)
+
+Documentação completa em [`documents/security/`](documents/security).
+
+### Perfil de segurança e envelope v2
+
+`AppStreamDto`, `AppStreamSummaryDto` e `AppStreamPushRequest` aceitam dois
+campos opcionais (default preserva o comportamento v1):
+
+| Campo | Padrão | Valores |
+| --- | --- | --- |
+| `securityProfile` | `LEGACY` | `LEGACY`, `MIGRATING`, `SECURE` |
+| `securityVersion` | `0` | `0` (v1), `2` (envelope v2) |
+
+Em `SECURE`, `data` precisa ser um envelope v2 estruturalmente válido:
+`format = "atena-envelope-v2"`, `version >= 2`, `suite`, `contextId`, `keyId`,
+`generation >= 1`, `nonce`, `header`, `ciphertext` (base64) e `signature`
+(base64). O servidor não descriptografa nem possui chaves; apenas recusa
+plaintext, perfil inferior e envelope malformado. A resposta é `409` com
+`error = "security downgrade rejected"` e o snapshot vencedor.
+
+### Rotas aditivas do Hub
+
+| Rota | Método | Autenticação | Função |
+| --- | --- | --- | --- |
+| `/api/v1/security/authority` | PUT/GET | Bearer da conta | Registra/lê chave pública raiz Ed25519 pinada (época monotônica) |
+| `/api/v1/security/records` | POST/GET | Bearer da conta | Guarda/lê registros assinados opacos (certificados, grants, revogações, envelopes de chave, commits) |
+| `/api/v1/security/recovery/totp/setup` / `confirm` / `status` | POST/POST/GET | Bearer | Configura TOTP, confirma código e devolve códigos de backup; consulta status |
+| `/api/v1/security/recovery/request` | POST | Bearer + TOTP/código de backup | Solicita leitura do cofre com segundo fator; devolve `requestId` curto de uso único |
+| `/api/v1/security/recovery/vault` | PUT/GET | Bearer (GET exige `X-Atena-Recovery-Request`) | Guarda cofre cifrado com versão/época monotônicas; leitura exige token de recuperação válido |
+| `/api/v1/security/audit` | GET | Bearer | Auditoria de segurança sem segredos |
+
+### Rotas aditivas do Sync
+
+| Rota | Método | Autenticação | Função |
+| --- | --- | --- | --- |
+| `/v1/security/status` | GET | Token de transporte | Identidade do daemon, canais ativos e contagem de registros |
+| `/v1/security/records` | POST/GET | Token de transporte | Guarda/lê registros assinados opacos para entrega offline |
+| `/v1/security/handshake/offer` | POST | Token de transporte | Gera oferta de handshake para o contexto de canal entre instâncias |
+| `/v1/security/handshake/accept` | POST | Token de transporte | Aceita oferta, devolve transcript assinado e deriva chave de canal |
+| `/v1/security/handshake/complete` | POST | Token de transporte | Completa o handshake do iniciador e obtém o canal |
+
+As rotas do Sync também respondem no alias `/api/v1/security/...`.
+
+O canal do Sync protege o trânsito e nunca é usado como chave de conteúdo; os
+envelopes de chave continuam endereçados aos dispositivos.
+
+### Erros aditivos
+
+| HTTP | `error` | Quando |
+| --- | --- | --- |
+| 400 | `invalid secure envelope` | Primeiro push em `SECURE` com envelope malformado |
+| 409 | `security downgrade rejected` | Push em stream `SECURE` sem envelope v2 válido ou com perfil inferior |
+| 409 | `recovery vault version conflict` | Upload de cofre com versão menor ou divergente |
+| 403 | `second factor not configured` | Solicitação de recuperação sem TOTP confirmado |
+| 401 | `invalid recovery code` | TOTP/código de backup incorreto |
+| 403 | `recovery authorization required` / `recovery authorization invalid` | Leitura do cofre sem token, token expirado, consumido ou de outra conta |
+| 429 | `too many attempts, wait a minute` | Tentativas excessivas de segundo fator/recuperação |

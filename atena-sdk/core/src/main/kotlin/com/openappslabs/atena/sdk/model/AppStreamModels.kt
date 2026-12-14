@@ -26,7 +26,11 @@ data class AppStreamDto(
     val originDeviceId: String = "",
     val deleted: Boolean = false,
     /** The snapshot itself; `null` on a tombstone. */
-    val data: JsonElement? = null
+    val data: JsonElement? = null,
+    /** LEGACY, MIGRATING or SECURE; additive, defaults preserve v1 behavior. */
+    val securityProfile: String = "LEGACY",
+    /** 0 for plaintext v1 snapshots, 2 for secure envelope v2. */
+    val securityVersion: Int = 0
 )
 
 /** Stream metadata without the payload, used by lists and by convergence. */
@@ -41,7 +45,9 @@ data class AppStreamSummaryDto(
     /** Needed to settle equal clocks without a second request. */
     val originDeviceId: String = "",
     val deleted: Boolean = false,
-    val serverTime: Long = 0L
+    val serverTime: Long = 0L,
+    val securityProfile: String = "LEGACY",
+    val securityVersion: Int = 0
 )
 
 @Serializable
@@ -63,7 +69,9 @@ data class AppStreamPushRequest(
     val force: Boolean = false,
     val data: JsonElement? = null,
     /** Optional idempotency key for conflict-aware devices; ignored by servers. */
-    val operationId: String = ""
+    val operationId: String = "",
+    val securityProfile: String = "LEGACY",
+    val securityVersion: Int = 0
 )
 
 /** A 409 carries the winner, so the app merges without a second request. */

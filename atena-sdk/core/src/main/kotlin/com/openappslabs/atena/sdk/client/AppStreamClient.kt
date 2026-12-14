@@ -125,7 +125,9 @@ class AppStreamClient(
                         contract = snapshot.contract,
                         updatedAt = snapshot.updatedAt,
                         originDeviceId = snapshot.originDeviceId,
-                        data = snapshot.data
+                        data = snapshot.data,
+                        securityProfile = snapshot.securityProfile,
+                        securityVersion = snapshot.securityVersion
                     )
                 )
             }

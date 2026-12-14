@@ -168,6 +168,8 @@ class StreamConvergence(private val local: AppStreams) {
             remote.deleted == local.deleted &&
             remote.sizeBytes == local.sizeBytes &&
             remote.contract == local.contract &&
+            remote.securityProfile == local.securityProfile &&
+            remote.securityVersion == local.securityVersion &&
             // Equal clocks are only "same" when the same device wrote them;
             // otherwise the device-id tie-break still has work to do.
             remote.originDeviceId == local.originDeviceId

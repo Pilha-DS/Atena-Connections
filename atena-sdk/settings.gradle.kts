@@ -16,4 +16,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "atena-sdk"
 
-include(":core", ":jvm", ":android")
+include(":security", ":core", ":jvm", ":android")

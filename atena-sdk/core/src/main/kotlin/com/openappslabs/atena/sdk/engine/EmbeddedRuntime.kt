@@ -53,7 +53,8 @@ internal class EmbeddedRuntime(
     private val networkGate: NetworkGate,
     private val onPeerActivity: (com.openappslabs.atena.sdk.peer.AppStreamActivity) -> Unit,
     private val onReplicationEvent: (AppReplicationEvent) -> Unit,
-    private val onPeerFound: () -> Unit
+    private val onPeerFound: () -> Unit,
+    private val peerSecurity: com.openappslabs.atena.sdk.security.PeerSecurity? = null
 ) {
     private val log = LoggerFactory.getLogger(EmbeddedRuntime::class.java)
     private var server: PeerServer? = null
@@ -88,7 +89,8 @@ internal class EmbeddedRuntime(
             maxSnapshotBytes = binding.maxSnapshotBytes,
             onActivity = { activity ->
                 onPeerActivity(activity)
-            }
+            },
+            peerSecurity = peerSecurity
         )
         peerServer.start()
         server = peerServer

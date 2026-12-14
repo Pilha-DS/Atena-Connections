@@ -98,4 +98,7 @@ sealed interface PushOutcome {
     data class Conflict(val reason: String, val stream: AppStreamDto) : PushOutcome
     data object TooLarge : PushOutcome
     data object Invalid : PushOutcome
+
+    /** Profile says SECURE but the payload is not a structurally valid v2 envelope. */
+    data object InvalidSecureEnvelope : PushOutcome
 }
