@@ -264,13 +264,19 @@ class DeliveryJournal(path: Path) {
             val parent = file.toAbsolutePath().parent
             Files.createDirectories(parent)
             tmp = Files.createTempFile(parent, ".journal-", ".part")
-            Files.write(
+            val bytes = json.encodeToString(
+                JournalFile.serializer(),
+                JournalFile(records = records.values.toList())
+            ).toByteArray(Charsets.UTF_8)
+            java.nio.channels.FileChannel.open(
                 tmp,
-                json.encodeToString(
-                    JournalFile.serializer(),
-                    JournalFile(records = records.values.toList())
-                ).toByteArray(Charsets.UTF_8)
-            )
+                java.nio.file.StandardOpenOption.WRITE,
+                java.nio.file.StandardOpenOption.TRUNCATE_EXISTING
+            ).use { channel ->
+                val buffer = java.nio.ByteBuffer.wrap(bytes)
+                while (buffer.hasRemaining()) channel.write(buffer)
+                channel.force(true)
+            }
             Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
             true
         } catch (error: Exception) {
