@@ -7,6 +7,19 @@
 package com.openappslabs.atena.sdk
 
 import com.openappslabs.atena.sdk.client.AppStreamClient
+import com.openappslabs.atena.sdk.conflict.ConflictAwareStreams
+import com.openappslabs.atena.sdk.conflict.ConflictConfig
+import com.openappslabs.atena.sdk.conflict.ConflictLevel
+import com.openappslabs.atena.sdk.conflict.ConflictPolicy
+import com.openappslabs.atena.sdk.conflict.ConflictPolicyRegistry
+import com.openappslabs.atena.sdk.conflict.ConflictResolutionResult
+import com.openappslabs.atena.sdk.conflict.ConflictResolver
+import com.openappslabs.atena.sdk.conflict.ConflictState
+import com.openappslabs.atena.sdk.conflict.ConflictStore
+import com.openappslabs.atena.sdk.conflict.ConflictSummary
+import com.openappslabs.atena.sdk.conflict.CrdtType
+import com.openappslabs.atena.sdk.conflict.FileConflictStore
+import com.openappslabs.atena.sdk.conflict.InMemoryConflictStore
 import com.openappslabs.atena.sdk.engine.EmbeddedBinding
 import com.openappslabs.atena.sdk.engine.EmbeddedRuntime
 import com.openappslabs.atena.sdk.engine.SelectionPolicy
@@ -38,6 +51,7 @@ import com.openappslabs.atena.sdk.state.OperationalState
 import com.openappslabs.atena.sdk.state.ProcessResult
 import com.openappslabs.atena.sdk.state.RuntimeConfig
 import com.openappslabs.atena.sdk.store.AppStreams
+import com.openappslabs.atena.sdk.store.FileStreamStore
 import com.openappslabs.atena.sdk.store.PushOutcome
 import com.openappslabs.atena.sdk.store.ScopedStreams
 import com.openappslabs.atena.sdk.store.StreamKey
@@ -51,6 +65,8 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
 import org.slf4j.LoggerFactory
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Unified public configuration of the SDK. An app only describes its identity,
@@ -75,7 +91,9 @@ data class AtenaSyncConfig(
     val hubBaseUrl: String = "",
     val hubToken: String = "",
     /** Streams owned by this app; empty means every stream in the replica. */
-    val streams: Set<StreamKey> = emptySet()
+    val streams: Set<StreamKey> = emptySet(),
+    /** Per-application conflict policy and storage; isolated from other apps. */
+    val conflict: ConflictConfig = ConflictConfig()
 )
 
 /** Result of one convergence round, surfaced to the app. */
@@ -116,11 +134,41 @@ class AtenaSync(
     private val scope: CoroutineScope = providedScope ?: CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val ownsScope: Boolean = providedScope == null
 
-    private val store: AppStreams = if (config.streams.isEmpty()) {
+    private val policyRegistry = AtomicReference(config.conflict.buildRegistry(config.appId))
+    private val conflictResolvers = ConcurrentHashMap<String, ConflictResolver>()
+    private val crdtContracts = ConcurrentHashMap(config.conflict.crdtContracts)
+    private val conflictListeners = CopyOnWriteArrayList<(ConflictResolutionResult) -> Unit>()
+
+    @Volatile
+    private var lastConflict: ConflictResolutionResult? = null
+
+    /** Last structured conflict/persistence result produced by this instance. */
+    val lastConflictResult: ConflictResolutionResult? get() = lastConflict
+
+    private val conflictStore: ConflictStore = config.conflict.conflictStore ?: when (baseStore) {
+        is FileStreamStore -> FileConflictStore(baseStore.root.resolve("conflicts"))
+        else -> InMemoryConflictStore()
+    }
+
+    private val scopedStore: AppStreams = if (config.streams.isEmpty()) {
         baseStore
     } else {
         ScopedStreams(baseStore, config.streams)
     }
+
+    private val conflictStreams = ConflictAwareStreams(
+        base = scopedStore,
+        deviceId = config.deviceId,
+        policies = { policyRegistry.get() },
+        conflictStore = conflictStore,
+        cipher = config.conflict.cipher,
+        resolvers = { conflictResolvers.toMap() },
+        crdtContracts = { crdtContracts.toMap() },
+        clock = clock,
+        onResult = { result -> dispatchConflictResult(result) }
+    )
+
+    private val store: AppStreams = conflictStreams
 
     private val gate = NetworkGate(policy = { config.networkPolicy }, facts = networkFacts)
     private val selector = SyncMethodSelector(weights = { TransportWeights() }, clock = clock)
@@ -220,6 +268,96 @@ class AtenaSync(
         if (decision.allowed) coordinator.notifyNetworkAvailable() else coordinator.trigger(ActivationReason.APP_CHANGE)
     }
 
+    // --- Conflict resolution public API (app/contract isolated) ------------
+
+    /** Changes the default conflict level for this app instance without touching other apps. */
+    fun selectConflictLevel(
+        level: ConflictLevel,
+        policyVersion: Int? = null,
+        appId: String = config.appId
+    ) {
+        policyRegistry.updateAndGet { registry ->
+            val current = registry.appPolicy(appId) ?: ConflictPolicy(
+                level = config.conflict.defaultLevel,
+                policyVersion = config.conflict.policyVersion,
+                retention = config.conflict.retention,
+                allowManualResolution = config.conflict.allowManualResolution
+            )
+            registry.withAppPolicy(
+                appId,
+                current.copy(
+                    level = level,
+                    policyVersion = policyVersion ?: current.policyVersion
+                )
+            )
+        }
+    }
+
+    /** Overrides the conflict level for one contract, taking priority over the app default. */
+    fun overrideContractConflictLevel(
+        contract: String,
+        level: ConflictLevel,
+        policyVersion: Int? = null,
+        appId: String = config.appId
+    ) {
+        policyRegistry.updateAndGet { registry ->
+            val current = registry.contractPolicy(appId, contract)
+                ?: registry.policyFor(appId, contract)
+            registry.withContractPolicy(
+                appId,
+                contract,
+                current.copy(
+                    level = level,
+                    policyVersion = policyVersion ?: current.policyVersion
+                )
+            )
+        }
+    }
+
+    /** Registers a custom resolver used only in ADVANCED mode for the given contract. */
+    fun registerConflictResolver(contract: String, resolver: ConflictResolver) {
+        conflictResolvers[contract] = resolver
+    }
+
+    /** Enables a bounded CRDT merger for a contract in ADVANCED mode. */
+    fun registerCrdtContract(contract: String, type: CrdtType) {
+        crdtContracts[contract] = type
+    }
+
+    fun conflictPolicyFor(contract: String, appId: String = config.appId): ConflictPolicy =
+        policyRegistry.get().policyFor(appId, contract)
+
+    fun conflictState(appId: String = config.appId, atenaId: String): ConflictState? =
+        conflictStreams.conflictState(appId, atenaId)
+
+    /** Pending conflicts preserved by STANDARD/ENHANCED/ADVANCED. */
+    fun pendingConflicts(): List<ConflictSummary> = conflictStreams.pendingConflicts()
+
+    /** Non-blocking observer for conflict/persistence results. */
+    fun registerConflictListener(listener: (ConflictResolutionResult) -> Unit) {
+        conflictListeners += listener
+    }
+
+    private fun dispatchConflictResult(result: ConflictResolutionResult) {
+        lastConflict = result
+        for (listener in conflictListeners) {
+            runCatching { listener(result) }.onFailure {
+                log.warn("conflict listener failed: {}", it.message)
+            }
+        }
+        // A resolution or manual decision creates a new local version that
+        // still needs to reach the other transports and devices. Schedule it
+        // without blocking the current sync pass or the application.
+        if (result is ConflictResolutionResult.ConflictPreserved ||
+            result is ConflictResolutionResult.AutoResolved ||
+            result is ConflictResolutionResult.ManualResolutionRequired
+        ) {
+            scope.launch {
+                runCatching { notifyChange(ActivationReason.APP_CHANGE) }
+            }
+        }
+    }
+
     /**
      * Records a local write durably and schedules replication. The clock is
      * monotonic per stream (`max(now, previous + 1)`), so pulls can never be
@@ -233,7 +371,8 @@ class AtenaSync(
         immediate: Boolean = false,
         syncNow: Boolean? = null,
         /** Set false when the caller will drive a round explicitly right after. */
-        scheduleSync: Boolean = true
+        scheduleSync: Boolean = true,
+        operationId: String = ""
     ): PushOutcome {
         val current = store.read(appId, atenaId)
         val updatedAt = maxOf(clock(), (current?.updatedAt ?: 0L) + 1L)
@@ -244,7 +383,8 @@ class AtenaSync(
                 contract = contract,
                 updatedAt = updatedAt,
                 originDeviceId = config.deviceId,
-                data = data
+                data = data,
+                operationId = operationId
             )
         )
         when (outcome) {
@@ -298,8 +438,62 @@ class AtenaSync(
         return removed
     }
 
+    /** Same as [publish], returning the structured conflict resolution result. */
+    suspend fun publishWithConflictResolution(
+        appId: String = config.appId,
+        atenaId: String,
+        contract: String,
+        data: JsonElement,
+        immediate: Boolean = false,
+        syncNow: Boolean? = null,
+        scheduleSync: Boolean = true,
+        operationId: String = ""
+    ): ConflictResolutionResult {
+        val outcome = publish(
+            appId = appId,
+            atenaId = atenaId,
+            contract = contract,
+            data = data,
+            immediate = immediate,
+            syncNow = syncNow,
+            scheduleSync = scheduleSync,
+            operationId = operationId
+        )
+        return conflictStreams.lastResult(appId, atenaId) ?: when (outcome) {
+            is PushOutcome.Applied -> ConflictResolutionResult.Applied(
+                conflictStreams.resolvedStream(appId, atenaId) ?: outcome.stream
+            )
+            is PushOutcome.Ignored -> ConflictResolutionResult.Applied(
+                conflictStreams.resolvedStream(appId, atenaId) ?: outcome.stream
+            )
+            is PushOutcome.Conflict -> ConflictResolutionResult.Failed(
+                reason = outcome.reason,
+                stream = outcome.stream
+            )
+            PushOutcome.TooLarge -> ConflictResolutionResult.Failed("snapshot too large")
+            PushOutcome.Invalid -> ConflictResolutionResult.Failed("invalid snapshot")
+        }
+    }
+
+    /** Resolves a pending manual conflict for this app stream. */
+    suspend fun resolveConflict(
+        atenaId: String,
+        resolvedValue: JsonElement,
+        expectedConflictId: String? = null,
+        appId: String = config.appId
+    ): ConflictResolutionResult =
+        conflictStreams.resolveManually(appId, atenaId, resolvedValue, expectedConflictId)
+
+    /** Recovers one preserved losing version as the active value. */
+    suspend fun recoverConflictVersion(
+        atenaId: String,
+        versionId: String,
+        appId: String = config.appId
+    ): ConflictResolutionResult =
+        conflictStreams.recoverVersion(appId, atenaId, versionId)
+
     fun snapshot(appId: String = config.appId, atenaId: String): AppStreamDto? =
-        store.read(appId, atenaId)
+        conflictStreams.resolvedStream(appId, atenaId) ?: store.read(appId, atenaId)
 
     /** Runs one round immediately, bypassing debounce. */
     suspend fun syncNow(reason: ActivationReason = ActivationReason.MANUAL_REQUEST): SyncOutcome {
@@ -710,7 +904,8 @@ class AtenaSync(
     private suspend fun deliverRemote(stream: AppStreamDto) {
         val callback = appliers[StreamKey(stream.appId, stream.atenaId)] ?: onRemoteStream
         if (callback == null) return
-        runCatching { callback(stream) }.onFailure {
+        val resolved = conflictStreams.resolvedStream(stream.appId, stream.atenaId) ?: stream
+        runCatching { callback(resolved) }.onFailure {
             log.warn("app callback for {}/{} failed: {}", stream.appId, stream.atenaId, it.message)
         }
     }

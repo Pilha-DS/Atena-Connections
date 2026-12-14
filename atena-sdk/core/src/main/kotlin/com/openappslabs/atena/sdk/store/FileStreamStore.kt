@@ -35,7 +35,7 @@ import java.nio.file.StandardCopyOption
  * for the metadata of [FileBlobStore].
  */
 class FileStreamStore(
-    root: Path,
+    val root: Path,
     private val maxSnapshotBytes: Long = DEFAULT_MAX_SNAPSHOT_BYTES,
     private val deviceId: () -> String = { "local" }
 ) : AppStreams {

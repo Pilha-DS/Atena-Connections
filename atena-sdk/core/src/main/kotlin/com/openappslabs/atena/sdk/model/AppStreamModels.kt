@@ -61,7 +61,9 @@ data class AppStreamPushRequest(
     val baseRevision: Long? = null,
     val originDeviceId: String = "",
     val force: Boolean = false,
-    val data: JsonElement? = null
+    val data: JsonElement? = null,
+    /** Optional idempotency key for conflict-aware devices; ignored by servers. */
+    val operationId: String = ""
 )
 
 /** A 409 carries the winner, so the app merges without a second request. */

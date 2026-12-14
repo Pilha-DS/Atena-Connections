@@ -262,6 +262,70 @@ determinística, então dois replicas chegam ao mesmo vencedor sem combinar nada
 
 ---
 
+## Resolução de conflitos
+
+O SDK inclui um motor compartilhado de conflitos (`com.openappslabs.atena.sdk.conflict`) usado em LAN, P2P e Hub. O Hub e o Atena Sync transportam um envelope JSON opaco; a resolução que precisa do conteúdo acontece nos dispositivos.
+
+### Níveis
+
+| Nível | Comportamento |
+| --- | --- |
+| `MINIMAL` | LWW com desempate determinístico; sem histórico adicional |
+| `STANDARD` | Padrão; LWW com detecção causal e preservação de versões perdedoras em conflito real |
+| `ENHANCED` | STANDARD + merge automático de campos independentes, ancestral comum e histórico limitado |
+| `ADVANCED` | ENHANCED + merge de três vias, resolvedores personalizados, CRDTs suportados e resolução manual |
+
+Prioridade da política: contrato (`contractLevels` ou `overrideContractConflictLevel`) > aplicativo (`defaultLevel` ou `selectConflictLevel`) > `STANDARD`.
+
+### Configuração
+
+```kotlin
+AtenaSyncConfig(
+    appId = "app-notas",
+    conflict = ConflictConfig(
+        defaultLevel = ConflictLevel.STANDARD,
+        contractLevels = mapOf("notas" to ConflictLevel.ADVANCED),
+        policyVersion = 1,
+        retention = RetentionPolicy(maxHistoryVersions = 32),
+        crdtContracts = mapOf("curtidas" to CrdtType.PN_COUNTER)
+    )
+)
+```
+
+| Campo | Padrão | Para que serve |
+| --- | --- | --- |
+| `defaultLevel` | `STANDARD` | Nível padrão do aplicativo |
+| `contractLevels` | vazio | Nível por contrato, com prioridade sobre o padrão do app |
+| `policyVersion` | `1` | Versão da política; versões mais novas protegem histórico contra compactação por dispositivos antigos |
+| `retention` | 32 versões | Limite de histórico (`maxHistoryVersions`, `maxAgeMs`, `maxBytes`) |
+| `allowManualResolution` | `true` | Permite manter conflitos pendentes para resolução manual em ADVANCED |
+| `crdtContracts` | vazio | Tipo CRDT por contrato (`PN_COUNTER`, `G_SET`, `OR_SET`, `LWW_REGISTER`) |
+| `cipher` | `NONE` | Criptografia do envelope (`AesGcmConflictCipher` para AES-256-GCM) |
+| `conflictStore` | derivado | Persistência dos registros de conflito; por padrão arquivo em `FileStreamStore` ou memória |
+
+### API
+
+```kotlin
+val result = sync.publishWithConflictResolution(
+    atenaId = "nota-1",
+    contract = "notas",
+    data = jsonObject { put("titulo", "novo") }
+)
+```
+
+| Método | Papel |
+| --- | --- |
+| `selectConflictLevel` / `overrideContractConflictLevel` | Altera o nível por app ou contrato na instância atual |
+| `registerConflictResolver` / `registerCrdtContract` | Registra resolvedor próprio ou CRDT por contrato (ADVANCED) |
+| `publishWithConflictResolution` | Publica e devolve `Applied`, `AutoResolved`, `ConflictPreserved`, `ManualResolutionRequired` ou `Failed` |
+| `resolveConflict` / `recoverConflictVersion` | Resolve conflito manualmente ou recupera uma versão preservada |
+| `conflictState` / `pendingConflicts` | Consulta o estado causal e os conflitos pendentes do app |
+| `registerConflictListener` | Observa resultados sem bloquear a sincronização |
+
+Streams legados sem envelope continuam aceitos e são migrados ao serem gravados. A exclusão usa tombstones e `operationId` evita reaplicação duplicada.
+
+---
+
 ## Testes
 
 ```bash
@@ -274,7 +338,10 @@ rotas de peer, seleção AUTO/MANUAL com fallback e backoff, política de rede
 (Wi-Fi, celular, medida, VPN, desconhecida e bloqueio de requisições), fachada
 `AtenaSync` sobre HTTP real (SERVICE, HUB, EMBEDDED, fallback, tombstone),
 fila durável após restart, coordenação por eventos (burst → uma rodada, idle sem
-polling, `WAITING` com retry) e a combinação dos três métodos **sem loop**.
+polling, `WAITING` com retry), a combinação dos três métodos **sem loop** e os
+cenários de resolução de conflitos (concorrência offline, relógios, merge de
+campos, tombstones, criptografia, migração de nível, falhas de persistência e
+convergência independente da ordem).
 
 Medição de folga do coordenador (`PerformanceMetricsTest`): um burst de 1.000
 eventos colapsa em 1 rodada após o debounce de 250 ms; em 1 s de `STANDBY` o
