@@ -84,6 +84,7 @@ class AppReplication(
         var hadBlockedPeer = false
         var hadLocalPeer = false
         var interrupted = false
+        var partialFailure = false
         for (peer in peers.peers()) {
             // Policy is evaluated per peer and again before any internet
             // transfer. A local LAN/AP lane never spends mobile data, so it
@@ -128,7 +129,7 @@ class AppReplication(
             reached = true
 
             changed += runCatching {
-                convergence.converge(
+                val result = convergence.convergeDetailed(
                     remoteList = remoteList,
                     pull = { appId, atenaId ->
                         if (transport.usesInternet && networkGate?.allowed() == false) {
@@ -157,16 +158,24 @@ class AppReplication(
                             )
                         )
                     }
-                ).also { selector.reportSuccess(peer.deviceId, chosenMethod) }
+                )
+                if (!result.complete) partialFailure = true
+                if (result.complete) {
+                    selector.reportSuccess(peer.deviceId, chosenMethod)
+                } else {
+                    selector.reportFailure(peer.deviceId, chosenMethod)
+                }
+                result.changed
             }.onFailure {
+                partialFailure = true
                 selector.reportFailure(peer.deviceId, chosenMethod)
                 log.debug("app replication with {} failed: {}", peer.deviceName, it.message)
             }.getOrDefault(0)
         }
         // A transfer interrupted by a network-policy change (e.g. Wi-Fi → mobile
-        // mid-round) must not count as a reached destination: the durable
-        // outbox stays pending until a later round really delivers it.
-        reachedInLastRound = reached && !interrupted
+        // mid-round) or a partial pass must not count as a reached destination:
+        // the durable outbox stays pending until a later round really delivers it.
+        reachedInLastRound = reached && !interrupted && !partialFailure
         if (changed > 0) log.debug("app replication converged {} streams", changed)
         if (hadBlockedPeer && !hadLocalPeer) {
             throw NetworkBlockedException(

@@ -10,8 +10,6 @@ import com.openappslabs.atena.sdk.model.AppStreamDto
 import com.openappslabs.atena.sdk.model.AppStreamSummaryDto
 import com.openappslabs.atena.sdk.store.AppStreams
 import com.openappslabs.atena.sdk.streamWins
-import com.openappslabs.atena.sdk.model.AppStreamPushRequest
-import java.util.concurrent.atomic.AtomicLong
 
 /** One stream that changed during a convergence pass. */
 data class ConvergedStream(
@@ -19,6 +17,33 @@ data class ConvergedStream(
     val atenaId: String,
     val pushed: Boolean
 )
+
+enum class ConvergenceStatus {
+    /** Every operation in the pass succeeded. */
+    COMPLETE,
+    /** The remote answered, but at least one push or pull failed. */
+    PARTIAL,
+    /** The remote list was unavailable, so nothing could converge. */
+    FAILED
+}
+
+/**
+ * Outcome of one convergence pass. Callers must use [complete] (not simply
+ * [changed] > 0) before treating a round as fully confirmed: a partial pass
+ * must never acknowledge records whose push or pull failed.
+ */
+data class ConvergenceResult(
+    val changed: Int = 0,
+    val status: ConvergenceStatus = ConvergenceStatus.COMPLETE,
+    val pushFailures: Int = 0,
+    val pullFailures: Int = 0,
+    val remoteReachable: Boolean = true
+) {
+    val complete: Boolean get() = status == ConvergenceStatus.COMPLETE
+    val partial: Boolean get() = status == ConvergenceStatus.PARTIAL
+    val pushFailed: Boolean get() = pushFailures > 0
+    val pullFailed: Boolean get() = pullFailures > 0
+}
 
 /**
  * The convergence algorithm shared by peer replication and by the
@@ -37,14 +62,29 @@ class StreamConvergence(private val local: AppStreams) {
         push: suspend (AppStreamDto) -> Boolean,
         onActivity: ((ConvergedStream) -> Unit)? = null,
         onFailure: ((String) -> Unit)? = null
-    ): Int {
+    ): Int = convergeDetailed(remoteList, pull, push, onActivity, onFailure).changed
+
+    suspend fun convergeDetailed(
+        remoteList: List<AppStreamSummaryDto>?,
+        pull: suspend (appId: String, atenaId: String) -> AppStreamDto?,
+        push: suspend (AppStreamDto) -> Boolean,
+        onActivity: ((ConvergedStream) -> Unit)? = null,
+        onFailure: ((String) -> Unit)? = null
+    ): ConvergenceResult {
         if (remoteList == null) {
             onFailure?.invoke("remote list unavailable")
-            return 0
+            return ConvergenceResult(
+                changed = 0,
+                status = ConvergenceStatus.FAILED,
+                pullFailures = 1,
+                remoteReachable = false
+            )
         }
         val remoteById = remoteList.associateBy { key(it.appId, it.atenaId) }
         val localById = local.list(limit = LIST_LIMIT).associateBy { key(it.appId, it.atenaId) }
         var changed = 0
+        var pushFailures = 0
+        var pullFailures = 0
 
         for ((id, localSummary) in localById) {
             val remote = remoteById[id]
@@ -55,6 +95,7 @@ class StreamConvergence(private val local: AppStreams) {
                     changed++
                     onActivity?.invoke(ConvergedStream(snapshot.appId, snapshot.atenaId, pushed = true))
                 } else {
+                    pushFailures++
                     onFailure?.invoke("push ${snapshot.appId}/${snapshot.atenaId} failed")
                 }
                 continue
@@ -63,6 +104,7 @@ class StreamConvergence(private val local: AppStreams) {
 
             val remoteSnapshot = pull(localSummary.appId, localSummary.atenaId)
             if (remoteSnapshot == null) {
+                pullFailures++
                 onFailure?.invoke("pull ${localSummary.appId}/${localSummary.atenaId} failed")
                 continue
             }
@@ -85,6 +127,7 @@ class StreamConvergence(private val local: AppStreams) {
                     changed++
                     onActivity?.invoke(ConvergedStream(localSnapshot.appId, localSnapshot.atenaId, pushed = true))
                 } else {
+                    pushFailures++
                     onFailure?.invoke("push ${localSnapshot.appId}/${localSnapshot.atenaId} failed")
                 }
             }
@@ -96,6 +139,7 @@ class StreamConvergence(private val local: AppStreams) {
             if (id in localById) continue
             val snapshot = pull(remote.appId, remote.atenaId)
             if (snapshot == null) {
+                pullFailures++
                 onFailure?.invoke("pull ${remote.appId}/${remote.atenaId} failed")
                 continue
             }
@@ -104,7 +148,18 @@ class StreamConvergence(private val local: AppStreams) {
                 onActivity?.invoke(ConvergedStream(remote.appId, remote.atenaId, pushed = false))
             }
         }
-        return changed
+        val status = if (pushFailures > 0 || pullFailures > 0) {
+            ConvergenceStatus.PARTIAL
+        } else {
+            ConvergenceStatus.COMPLETE
+        }
+        return ConvergenceResult(
+            changed = changed,
+            status = status,
+            pushFailures = pushFailures,
+            pullFailures = pullFailures,
+            remoteReachable = true
+        )
     }
 
     /** Cheap "nothing to do" check: same clock, same state and same payload size. */

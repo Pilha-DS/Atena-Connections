@@ -719,8 +719,12 @@ class AtenaSync(
         val activeJournal = journal ?: return
         for (record in records) {
             if (record.state == DeliveryState.DELIVERED && mode.name in record.confirmedBy) continue
-            activeJournal.markDelivered(record.id, mode.name, clock())
+            // A failing journal write rolls back internally and leaves the
+            // record pending; never let it abort or fake the sync round result.
+            runCatching { activeJournal.markDelivered(record.id, mode.name, clock()) }
+                .onFailure { log.warn("could not persist delivery confirmation for {}: {}", record.id, it.message) }
         }
+        updateStatus { it.copy(pendingChanges = pendingCount()) }
     }
 
     private fun updateStatus(transform: (ComponentStatus) -> ComponentStatus) {

@@ -42,6 +42,12 @@ data class DeliveryRecord(
     val confirmedBy: Set<String> = emptySet()
 )
 
+/** Raised when the journal cannot be written atomically to disk. */
+class JournalPersistenceException(
+    message: String,
+    cause: Throwable? = null
+) : Exception(message, cause)
+
 /**
  * Persistent journal that distinguishes "accepted locally" from "replicated
  * and durably acknowledged". It is the source of truth for pending changes
@@ -103,7 +109,10 @@ class DeliveryJournal(path: Path) {
             confirmedBy = existing?.confirmedBy.orEmpty()
         )
         records[id] = record
-        persistLocked()
+        if (!persistLocked()) {
+            if (existing == null) records.remove(id) else records[id] = existing
+            throw JournalPersistenceException("could not persist delivery record $id at $file")
+        }
         record
     }
 
@@ -121,7 +130,10 @@ class DeliveryJournal(path: Path) {
             confirmedBy = current.confirmedBy + destination
         )
         records[id] = updated
-        persistLocked()
+        if (!persistLocked()) {
+            records[id] = current
+            throw JournalPersistenceException("could not persist delivery confirmation for $id")
+        }
         updated
     }
 
@@ -140,7 +152,10 @@ class DeliveryJournal(path: Path) {
             lastError = reason
         )
         records[id] = updated
-        persistLocked()
+        if (!persistLocked()) {
+            records[id] = current
+            throw JournalPersistenceException("could not persist waiting state for $id")
+        }
         updated
     }
 
@@ -161,7 +176,10 @@ class DeliveryJournal(path: Path) {
             lastError = reason
         )
         records[id] = updated
-        persistLocked()
+        if (!persistLocked()) {
+            records[id] = current
+            throw JournalPersistenceException("could not persist failure state for $id")
+        }
         updated
     }
 
@@ -182,9 +200,12 @@ class DeliveryJournal(path: Path) {
     fun get(id: String): DeliveryRecord? = synchronized(lock) { records[id] }
 
     fun remove(id: String): Boolean = synchronized(lock) {
-        val removed = records.remove(id) != null
-        if (removed) persistLocked()
-        removed
+        val previous = records.remove(id) ?: return@synchronized false
+        if (!persistLocked()) {
+            records[id] = previous
+            throw JournalPersistenceException("could not persist removal of $id")
+        }
+        true
     }
 
     /** Drops delivered records for a stream older than [updatedAt]. */
@@ -195,6 +216,7 @@ class DeliveryJournal(path: Path) {
         destination: String,
         now: Long = System.currentTimeMillis()
     ): Int = synchronized(lock) {
+        val snapshot = LinkedHashMap(records)
         var count = 0
         for ((id, record) in records.toList()) {
             if (record.appId != appId || record.atenaId != atenaId) continue
@@ -208,23 +230,40 @@ class DeliveryJournal(path: Path) {
             )
             count++
         }
-        if (count > 0) persistLocked()
+        if (count > 0 && !persistLocked()) {
+            records.clear()
+            records.putAll(snapshot)
+            throw JournalPersistenceException("could not persist stream confirmation for $appId/$atenaId")
+        }
         count
     }
 
     fun pruneDelivered(keepSince: Long): Int = synchronized(lock) {
+        val snapshot = LinkedHashMap(records)
         val before = records.size
         records.entries.removeIf {
             it.value.state == DeliveryState.DELIVERED && it.value.deliveredAt in 1 until keepSince
         }
         val removed = before - records.size
-        if (removed > 0) persistLocked()
+        if (removed > 0 && !persistLocked()) {
+            records.clear()
+            records.putAll(snapshot)
+            throw JournalPersistenceException("could not persist journal pruning")
+        }
         removed
     }
 
-    private fun persistLocked() {
-        runCatching {
-            val tmp = Files.createTempFile(file.toAbsolutePath().parent, ".journal-", ".part")
+    /**
+     * Writes atomically (temp + rename). Returns false on any write failure so
+     * callers can roll back their in-memory mutation instead of reporting a
+     * persistence confirmation that never reached disk.
+     */
+    private fun persistLocked(): Boolean {
+        var tmp: Path? = null
+        return try {
+            val parent = file.toAbsolutePath().parent
+            Files.createDirectories(parent)
+            tmp = Files.createTempFile(parent, ".journal-", ".part")
             Files.write(
                 tmp,
                 json.encodeToString(
@@ -233,7 +272,12 @@ class DeliveryJournal(path: Path) {
                 ).toByteArray(Charsets.UTF_8)
             )
             Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-        }.onFailure { log.warn("could not write delivery journal at {}: {}", file, it.message) }
+            true
+        } catch (error: Exception) {
+            runCatching { tmp?.let { Files.deleteIfExists(it) } }
+            log.warn("could not write delivery journal at {}: {}", file, error.message)
+            false
+        }
     }
 
     private fun backoffMs(attempts: Int): Long {

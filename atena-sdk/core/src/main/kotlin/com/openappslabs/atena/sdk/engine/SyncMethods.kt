@@ -117,7 +117,7 @@ class RemoteSyncMethod(
         val remote = client.list(url, token())
             ?: throw SyncCommunicationException("$url unreachable or rejected the request")
         var firstFailure: String? = null
-        val changes = convergence.converge(
+        val result = convergence.convergeDetailed(
             remoteList = remote,
             pull = { appId, atenaId ->
                 ensureEndpointAllowed(url, networkGate)
@@ -129,8 +129,13 @@ class RemoteSyncMethod(
             },
             onFailure = { firstFailure = firstFailure ?: it }
         )
+        // A partial pass is not a complete confirmation: propagate it so the
+        // durable outbox is not acknowledged for failed streams.
         firstFailure?.let { throw SyncCommunicationException(it) }
-        return changes
+        if (!result.complete) {
+            throw SyncCommunicationException("partial convergence: push=${result.pushFailures} pull=${result.pullFailures}")
+        }
+        return result.changed
     }
 
     private fun ensureEndpointAllowed(url: String, gate: NetworkGate?) {
