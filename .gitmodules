@@ -19,6 +19,3 @@
 [submodule "atena-hub"]
 	path = atena-hub
 	url = git@github.com:Pilha-DS/atena-hub.git
-[submodule "PersonalJarvis"]
-	path = PersonalJarvis
-	url = git@github.com:Pilha-DS/JARVIS.git

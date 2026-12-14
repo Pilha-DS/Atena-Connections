@@ -31,15 +31,7 @@ release/
 *.db-wal
 jotter-server.zip
 
-# ---- Python (atena-mcp) ----
-__pycache__/
-*.py[cod]
-*.egg-info/
-.venv/
-dist/
-.pytest_cache/
-
 # ---- Submódulos ----
-# agenda/, docs/, jotter/, kde/, vicinae/, atena-sync/, atena-hub/ e
-# PersonalJarvis/ são repositórios próprios: os .gitignore deles cuidam do
-# conteúdo, nada aqui se aplica por dentro.
+# agenda/, docs/, jotter/, kde/, vicinae/, atena-sync/ e atena-hub/ são
+# repositórios próprios: os .gitignore deles cuidam do conteúdo, nada aqui se
+# aplica por dentro.

@@ -17,6 +17,8 @@
 #      (via cgroup-parent no /etc/docker/daemon.json, preservando o resto);
 #   2. põe teto no ollama.service, que roda em system.slice sem limite e,
 #      carregando um modelo grande, toma vários GB da reserva do sistema;
+#      e fixa OLLAMA_KEEP_ALIVE=5m com um modelo por vez, para o modelo de voz
+#      não segurar 3,3 GB de VRAM entre conversas;
 #   3. aumenta a swap zram de 4 GB para min(ram/2, 12 GB) por drop-in do
 #      zram-generator — 4 GB não sustentam 31 GB de RAM.
 #
@@ -35,6 +37,7 @@ DOCKER_JSON="/etc/docker/daemon.json"
 ZRAM_DROPIN="/etc/systemd/zram-generator.conf.d/atena.conf"
 BACKUP_DIR="/var/lib/atena-host-guard"
 OLLAMA_DROPIN="/etc/systemd/system/ollama.service.d/90-atena-mem.conf"
+OLLAMA_VRAM_DROPIN="/etc/systemd/system/ollama.service.d/95-atena-vram.conf"
 OLLAMA_UNIT="ollama.service"
 
 DOCKER_MEM_LOW="${ATENA_DOCKER_MEM_LOW:-}"
@@ -365,6 +368,21 @@ MemoryMax=$OLLAMA_MEM_MAX
 EOF
     ok "drop-in $OLLAMA_DROPIN criado"
 
+    # O modelo de voz local não precisa morar na GPU entre conversas. O
+    # cliente manda keep_alive próprio por requisição, então o padrão do
+    # servidor só vale para quem não manda nada; fixar aqui deixa o comportamento
+    # igual para todo cliente. Um runner por vez evita que um segundo modelo
+    # abra outro processo e estoure a VRAM de 8 GB.
+    cat > "$OLLAMA_VRAM_DROPIN" <<EOF
+# Gerado por Atena: scripts/atena-host-guard.sh
+# Sem conversa, modelo carregado é VRAM parada: 5 min sem uso e o Ollama
+# devolve os ~3,3 GB do modelo de voz. Um modelo carregado por vez.
+[Service]
+Environment="OLLAMA_KEEP_ALIVE=5m"
+Environment="OLLAMA_MAX_LOADED_MODELS=1"
+EOF
+    ok "drop-in $OLLAMA_VRAM_DROPIN criado"
+
     if [[ "$RESTART" -eq 1 ]]; then
         systemctl daemon-reload
         systemctl restart "$OLLAMA_UNIT" 2>/dev/null || warn "restart do $OLLAMA_UNIT falhou"
@@ -390,11 +408,19 @@ check_ollama() {
         fail "ollama sem os limites esperados"
         return 1
     fi
+    if [[ -f "$OLLAMA_VRAM_DROPIN" ]] \
+       && grep -qx 'Environment="OLLAMA_KEEP_ALIVE=5m"' "$OLLAMA_VRAM_DROPIN" \
+       && grep -qx 'Environment="OLLAMA_MAX_LOADED_MODELS=1"' "$OLLAMA_VRAM_DROPIN"; then
+        ok "ollama: keep_alive 5m / um modelo carregado por vez"
+    else
+        fail "ollama sem keep_alive/limite de modelos (VRAM fica presa entre conversas)"
+        return 1
+    fi
 }
 
 uninstall_ollama() {
     step "removendo o teto do ollama"
-    rm -f "$OLLAMA_DROPIN"
+    rm -f "$OLLAMA_DROPIN" "$OLLAMA_VRAM_DROPIN"
     rmdir --ignore-fail-on-non-empty "$(dirname "$OLLAMA_DROPIN")" 2>/dev/null || true
     systemctl daemon-reload
     systemctl restart "$OLLAMA_UNIT" 2>/dev/null || true
