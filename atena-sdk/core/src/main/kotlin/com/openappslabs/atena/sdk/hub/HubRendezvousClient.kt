@@ -16,6 +16,7 @@ import com.openappslabs.atena.sdk.model.RendezvousAnswerRequest
 import com.openappslabs.atena.sdk.model.RendezvousDto
 import com.openappslabs.atena.sdk.model.RendezvousOfferRequest
 import com.openappslabs.atena.sdk.model.RendezvousOfferResponse
+import com.openappslabs.atena.sdk.network.NetworkGate
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.engine.cio.CIO
@@ -48,8 +49,11 @@ import kotlinx.serialization.json.Json
 class HubRendezvousClient(
     private val baseUrl: String,
     private val token: () -> String,
-    private val http: HttpClient = defaultClient()
+    private val http: HttpClient = defaultClient(),
+    private val networkGate: NetworkGate? = null
 ) {
+
+    private fun allowed(): Boolean = networkGate?.allowed() ?: true
 
     private val root: String get() = baseUrl.trimEnd('/')
 
@@ -63,6 +67,7 @@ class HubRendezvousClient(
             .let { if (root.startsWith("https://")) "wss://$it" else "ws://$it" }
 
     suspend fun publishPresence(request: PresenceRequest): Boolean = runCatching {
+        if (!allowed()) return@runCatching false
         http.put("$root/api/v1/presence") {
             bearerAuth(token())
             contentType(ContentType.Application.Json)
@@ -71,11 +76,13 @@ class HubRendezvousClient(
     }.getOrDefault(false)
 
     suspend fun presence(): List<PresenceDto> = runCatching {
+        if (!allowed()) return@runCatching emptyList()
         http.get("$root/api/v1/presence") { bearerAuth(token()) }
             .body<PresenceResponse>().devices
     }.getOrDefault(emptyList())
 
     suspend fun offer(request: RendezvousOfferRequest): RendezvousOfferResponse? = runCatching {
+        if (!allowed()) return@runCatching null
         http.post("$root/api/v1/rendezvous") {
             bearerAuth(token())
             contentType(ContentType.Application.Json)
@@ -84,10 +91,12 @@ class HubRendezvousClient(
     }.getOrNull()
 
     suspend fun rendezvous(id: String): RendezvousDto? = runCatching {
+        if (!allowed()) return@runCatching null
         http.get("$root/api/v1/rendezvous/$id") { bearerAuth(token()) }.body<RendezvousDto>()
     }.getOrNull()
 
     suspend fun answer(id: String, request: RendezvousAnswerRequest): Boolean = runCatching {
+        if (!allowed()) return@runCatching false
         http.post("$root/api/v1/rendezvous/$id/answer") {
             bearerAuth(token())
             contentType(ContentType.Application.Json)
@@ -102,6 +111,7 @@ class HubRendezvousClient(
         payload: String,
         ttlSeconds: Int = 120
     ): Boolean = runCatching {
+        if (!allowed()) return@runCatching false
         http.post("$root/api/v1/relay/$toDeviceId") {
             bearerAuth(token())
             contentType(ContentType.Application.Json)
@@ -118,6 +128,7 @@ class HubRendezvousClient(
     }.getOrDefault(false)
 
     suspend fun frames(deviceId: String, sinceSeq: Long, limit: Int = 50): List<RelayFrameDto> = runCatching {
+        if (!allowed()) return@runCatching emptyList()
         http.get("$root/api/v1/relay/$deviceId") {
             bearerAuth(token())
             parameter("since", sinceSeq)
@@ -126,6 +137,7 @@ class HubRendezvousClient(
     }.getOrDefault(emptyList())
 
     suspend fun ack(deviceId: String, throughSeq: Long): Boolean = runCatching {
+        if (!allowed()) return@runCatching false
         http.delete("$root/api/v1/relay/$deviceId") {
             bearerAuth(token())
             parameter("through", throughSeq)
@@ -150,6 +162,7 @@ class HubRendezvousClient(
         onOpen: suspend () -> Unit = {},
         onFrames: suspend (List<RelayFrameDto>) -> Unit
     ) {
+        if (!allowed()) return
         http.webSocket({
             url("$wsRoot/api/v1/relayws")
             parameter("deviceId", deviceId)

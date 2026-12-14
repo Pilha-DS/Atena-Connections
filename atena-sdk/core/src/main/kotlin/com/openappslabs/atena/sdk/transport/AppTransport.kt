@@ -23,6 +23,13 @@ interface AppTransport {
     /** Stable id, also shown in the sync history ("lan", "ap", "manual"). */
     val id: String
 
+    /**
+     * True when this lane leaves the local network (remote P2P, hub). Local
+     * LAN/AP lanes never spend mobile data, so the network policy allows them
+     * even when the device's default route is cellular.
+     */
+    val usesInternet: Boolean get() = false
+
     /** Whether this lane can carry a connection to [peer] right now. */
     fun available(peer: DiscoveredPeer): Boolean
 
@@ -41,7 +48,8 @@ class RemoteAppTransport(
     override val id: String,
     private val client: AppStreamClient,
     private val token: () -> String,
-    private val availability: (DiscoveredPeer) -> Boolean = { true }
+    private val availability: (DiscoveredPeer) -> Boolean = { true },
+    override val usesInternet: Boolean = id in setOf("remote", "hub", "p2p_remote")
 ) : AppTransport {
 
     override fun available(peer: DiscoveredPeer): Boolean = availability(peer)

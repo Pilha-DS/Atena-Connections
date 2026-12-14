@@ -8,6 +8,8 @@ package com.openappslabs.atena.sdk.engine
 
 import com.openappslabs.atena.sdk.client.AppStreamClient
 import com.openappslabs.atena.sdk.discovery.PeerSource
+import com.openappslabs.atena.sdk.network.NetworkBlockedException
+import com.openappslabs.atena.sdk.network.NetworkGate
 import com.openappslabs.atena.sdk.replication.AppReplication
 import com.openappslabs.atena.sdk.replication.AppReplicationEvent
 import com.openappslabs.atena.sdk.replication.StreamConvergence
@@ -45,6 +47,13 @@ interface SyncMethod {
     /** Lane decision of the last pass, when this method has lanes. */
     val lastPlan: com.openappslabs.atena.sdk.selection.TransportPlan? get() = null
 
+    /**
+     * True when the last successful pass actually reached at least one
+     * destination, so pending changes may be acknowledged. An embedded round
+     * with no peers must not clear the durable outbox.
+     */
+    val reachedDestination: Boolean get() = true
+
     fun close() {}
 }
 
@@ -56,7 +65,8 @@ class EmbeddedSyncMethod(
     activity: ((AppReplicationEvent) -> Unit)? = null,
     weights: () -> com.openappslabs.atena.sdk.selection.TransportWeights = {
         com.openappslabs.atena.sdk.selection.TransportWeights()
-    }
+    },
+    networkGate: NetworkGate? = null
 ) : SyncMethod {
 
     override val mode: SyncMode = SyncMode.EMBEDDED
@@ -66,11 +76,15 @@ class EmbeddedSyncMethod(
         store = store,
         transports = transports,
         activity = activity,
-        weights = weights
+        weights = weights,
+        networkGate = networkGate
     )
 
     override val lastPlan: TransportPlan?
         get() = replication.lastPlan
+
+    override val reachedDestination: Boolean
+        get() = replication.reachedInLastRound
 
     override suspend fun converge(): Int = replication.converge()
 }
@@ -84,7 +98,8 @@ class RemoteSyncMethod(
     private val baseUrl: () -> String,
     private val token: () -> String,
     private val client: AppStreamClient,
-    private val store: AppStreams
+    private val store: AppStreams,
+    private val networkGate: NetworkGate? = null
 ) : SyncMethod {
 
     private val convergence = StreamConvergence(store)
@@ -92,18 +107,60 @@ class RemoteSyncMethod(
     override suspend fun converge(): Int {
         val url = baseUrl().trim()
         if (url.isEmpty()) return 0
-        val remote = client.list(url, token()) ?: return 0
-        return convergence.converge(
+        networkGate?.let { gate ->
+            val decision = gate.check()
+            if (!decision.allowed) {
+                throw NetworkBlockedException(
+                    decision.reason ?: "network_blocked",
+                    decision.detail.ifEmpty { decision.reason ?: "network blocked" }
+                )
+            }
+        }
+        // `null` means the endpoint could not be reached or answered with an
+        // auth/server error. Propagating it lets the engine record a real
+        // failure instead of pretending the round succeeded with zero changes.
+        val remote = client.list(url, token())
+            ?: throw SyncCommunicationException("$url unreachable or rejected the request")
+        var firstFailure: String? = null
+        val changes = convergence.converge(
             remoteList = remote,
-            pull = { appId, atenaId -> client.pull(url, token(), appId, atenaId) },
-            push = { snapshot -> client.push(url, token(), snapshot) }
+            pull = { appId, atenaId ->
+                networkGate?.let { gate ->
+                    val decision = gate.check()
+                    if (!decision.allowed) {
+                        throw NetworkBlockedException(
+                            decision.reason ?: "network_blocked",
+                            decision.detail.ifEmpty { decision.reason ?: "network blocked" }
+                        )
+                    }
+                }
+                client.pull(url, token(), appId, atenaId)
+            },
+            push = { snapshot ->
+                networkGate?.let { gate ->
+                    val decision = gate.check()
+                    if (!decision.allowed) {
+                        throw NetworkBlockedException(
+                            decision.reason ?: "network_blocked",
+                            decision.detail.ifEmpty { decision.reason ?: "network blocked" }
+                        )
+                    }
+                }
+                client.push(url, token(), snapshot)
+            },
+            onFailure = { firstFailure = firstFailure ?: it }
         )
+        firstFailure?.let { throw SyncCommunicationException(it) }
+        return changes
     }
 
     override fun close() {
         client.close()
     }
 }
+
+/** Raised when a remote endpoint cannot be reached or refuses the request. */
+class SyncCommunicationException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 /** Factories that keep app code free of client construction details. */
 object SyncMethods {
@@ -115,30 +172,35 @@ object SyncMethods {
         activity: ((AppReplicationEvent) -> Unit)? = null,
         weights: () -> com.openappslabs.atena.sdk.selection.TransportWeights = {
             com.openappslabs.atena.sdk.selection.TransportWeights()
-        }
-    ): SyncMethod = EmbeddedSyncMethod(peers, store, transports, activity, weights)
+        },
+        networkGate: NetworkGate? = null
+    ): SyncMethod = EmbeddedSyncMethod(peers, store, transports, activity, weights, networkGate)
 
     fun service(
         baseUrl: () -> String,
         token: () -> String,
-        store: AppStreams
+        store: AppStreams,
+        networkGate: NetworkGate? = null
     ): SyncMethod = RemoteSyncMethod(
         mode = SyncMode.SERVICE,
         baseUrl = baseUrl,
         token = token,
         client = AppStreamClient(AppStreamClient.PATH_APPS_DAEMON),
-        store = store
+        store = store,
+        networkGate = networkGate
     )
 
     fun hub(
         baseUrl: () -> String,
         token: () -> String,
-        store: AppStreams
+        store: AppStreams,
+        networkGate: NetworkGate? = null
     ): SyncMethod = RemoteSyncMethod(
         mode = SyncMode.HUB,
         baseUrl = baseUrl,
         token = token,
         client = AppStreamClient(AppStreamClient.PATH_APPS_HUB),
-        store = store
+        store = store,
+        networkGate = networkGate
     )
 }

@@ -13,6 +13,7 @@ import com.openappslabs.atena.sdk.model.AuthResult
 import com.openappslabs.atena.sdk.model.ErrorResponse
 import com.openappslabs.atena.sdk.model.MeResponse
 import com.openappslabs.atena.sdk.model.SignupModeResponse
+import com.openappslabs.atena.sdk.network.NetworkGate
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.engine.cio.CIO
@@ -39,10 +40,14 @@ import kotlinx.serialization.json.Json
  */
 class HubClient(
     baseUrl: String,
-    timeoutMs: Long = 15_000L
+    timeoutMs: Long = 15_000L,
+    /** Optional policy gate; Wi-Fi-only by default when the platform supplies facts. */
+    private val networkGate: NetworkGate? = null
 ) {
 
     private val baseUrl = baseUrl.trimEnd('/')
+
+    private fun allowed(): Boolean = networkGate?.allowed() ?: true
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -61,9 +66,10 @@ class HubClient(
     }
 
     /** The client for `/api/v1/apps`; the hub has no daemon path. */
-    val streams = AppStreamClient(AppStreamClient.PATH_APPS_HUB, timeoutMs)
+    val streams = AppStreamClient(AppStreamClient.PATH_APPS_HUB, timeoutMs, networkGate)
 
     suspend fun mode(): SignupModeResponse? = runCatching {
+        if (!allowed()) return@runCatching null
         val response = http.get("$baseUrl/api/v1/auth/mode")
         if (response.status == HttpStatusCode.OK) response.body<SignupModeResponse>() else null
     }.getOrNull()
@@ -75,6 +81,7 @@ class HubClient(
         auth("$baseUrl/api/v1/auth/register", username, password, label)
 
     suspend fun me(token: String): MeResponse? = runCatching {
+        if (!allowed()) return@runCatching null
         val response = http.get("$baseUrl/api/v1/me") {
             header(HttpHeaders.Authorization, "Bearer $token")
         }
@@ -83,6 +90,7 @@ class HubClient(
 
     /** Revokes the current token; the appliance must log in again. */
     suspend fun logout(token: String): Boolean = runCatching {
+        if (!allowed()) return@runCatching false
         val response = http.post("$baseUrl/api/v1/auth/logout") {
             header(HttpHeaders.Authorization, "Bearer $token")
         }
@@ -97,6 +105,9 @@ class HubClient(
         password: String,
         label: String
     ): AuthResult = runCatching {
+        if (!allowed()) {
+            return@runCatching AuthResult.Failure("network blocked by policy", 0)
+        }
         val response = http.post(url) {
             contentType(ContentType.Application.Json)
             setBody(AuthRequest(username = username, password = password, label = label))

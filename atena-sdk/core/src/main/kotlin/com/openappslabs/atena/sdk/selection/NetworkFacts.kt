@@ -17,13 +17,25 @@ data class NetworkFacts(
     val wifi: Boolean = false,
     val cellular: Boolean = false,
     /** OS says the network is metered (Android `NET_CAPABILITY_NOT_METERED`). */
-    val metered: Boolean = false
+    val metered: Boolean = false,
+    /** Wired local interface (desktop Ethernet). */
+    val ethernet: Boolean = false,
+    /** Traffic is routed through a VPN; the underlying path may be unknown. */
+    val vpn: Boolean = false,
+    /** The device is acting as a hotspot for other peers. */
+    val hotspot: Boolean = false
 ) {
     /** Only a metered/cellular route is available. */
-    val isCellularOnly: Boolean get() = cellular && !wifi
+    val isCellularOnly: Boolean get() = cellular && !wifi && !ethernet
+
+    /** The interface is clearly local and was not flagged as metered. */
+    val isLocalUnmetered: Boolean get() = (wifi || ethernet) && !cellular && !metered && !vpn
 
     /** Heavy content must wait for a lane where it costs nothing. */
     val allowsHeavy: Boolean get() = !cellular && !metered
+
+    /** The platform could not classify the route (no capabilities at all). */
+    val isUnknown: Boolean get() = !wifi && !ethernet && !cellular
 
     companion object {
         val UNKNOWN = NetworkFacts()

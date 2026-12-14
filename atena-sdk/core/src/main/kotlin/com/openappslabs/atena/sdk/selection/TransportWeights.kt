@@ -23,6 +23,9 @@ import kotlinx.serialization.json.Json
  * | `client_lan` | Atena Sync daemon, peer on the shared router/Wi-Fi |
  * | `client_ap_pc_host` | Atena Sync daemon, peer joined the PC's access point |
  * | `client_ap_phone_host` | Atena Sync daemon, peer joined the phone's hotspot |
+ * | `sync_p2p_lan` | Atena Sync daemon, direct P2P on the shared router/Wi-Fi |
+ * | `sync_p2p_ap_pc_host` | Atena Sync daemon P2P, peer joined the PC's access point |
+ * | `sync_p2p_ap_phone_host` | Atena Sync daemon P2P, peer joined the phone's hotspot |
  * | `p2p_remote` | rendezvous through the hub, datagrams direct when possible |
  * | `hub` | the hub stores and relays the streams |
  * | `wifi_direct` | Wi-Fi Direct (declared, not implemented yet) |
@@ -39,6 +42,9 @@ enum class TransportMethod(val id: String) {
     CLIENT_LAN("client_lan"),
     CLIENT_AP_PC_HOST("client_ap_pc_host"),
     CLIENT_AP_PHONE_HOST("client_ap_phone_host"),
+    SYNC_P2P_LAN("sync_p2p_lan"),
+    SYNC_P2P_AP_PC_HOST("sync_p2p_ap_pc_host"),
+    SYNC_P2P_AP_PHONE_HOST("sync_p2p_ap_phone_host"),
     P2P_REMOTE("p2p_remote"),
     HUB("hub"),
     WIFI_DIRECT("wifi_direct"),
@@ -48,6 +54,10 @@ enum class TransportMethod(val id: String) {
     val isPeerToPeer: Boolean
         get() = this == P2P_LAN || this == P2P_AP_PC_HOST || this == P2P_AP_PHONE_HOST
 
+    /** True when the lane is the daemon's own P2P transport. */
+    val isSyncPeerToPeer: Boolean
+        get() = this == SYNC_P2P_LAN || this == SYNC_P2P_AP_PC_HOST || this == SYNC_P2P_AP_PHONE_HOST
+
     /** True when the lane is served by the daemon (SERVICE method). */
     val isService: Boolean
         get() = this == CLIENT_LAN || this == CLIENT_AP_PC_HOST || this == CLIENT_AP_PHONE_HOST
@@ -55,6 +65,42 @@ enum class TransportMethod(val id: String) {
     /** Lanes that leave the local network. */
     val isRemote: Boolean
         get() = this == P2P_REMOTE || this == HUB
+
+    /** Network medium this lane rides on. */
+    val medium: TransportMedium
+        get() = when (this) {
+            P2P_LAN, CLIENT_LAN, SYNC_P2P_LAN -> TransportMedium.LAN
+            P2P_AP_PC_HOST, P2P_AP_PHONE_HOST,
+            CLIENT_AP_PC_HOST, CLIENT_AP_PHONE_HOST,
+            SYNC_P2P_AP_PC_HOST, SYNC_P2P_AP_PHONE_HOST -> TransportMedium.AP
+            P2P_REMOTE, HUB -> TransportMedium.INTERNET
+            WIFI_DIRECT -> TransportMedium.WIFI_DIRECT
+            BLUETOOTH -> TransportMedium.BLUETOOTH
+        }
+
+    /** Topology used inside [medium]. */
+    val role: TransportRole
+        get() = when (this) {
+            P2P_LAN, P2P_AP_PC_HOST, P2P_AP_PHONE_HOST,
+            SYNC_P2P_LAN, SYNC_P2P_AP_PC_HOST, SYNC_P2P_AP_PHONE_HOST,
+            P2P_REMOTE, WIFI_DIRECT, BLUETOOTH -> TransportRole.P2P
+            CLIENT_LAN, CLIENT_AP_PC_HOST, CLIENT_AP_PHONE_HOST -> TransportRole.CLIENT_SERVER
+            HUB -> TransportRole.HUB
+        }
+
+    /** Human label combining medium and role, e.g. `LAN · P2P`. */
+    val displayLabel: String
+        get() {
+            val base = "${medium.label} · ${role.label}"
+            return when (this) {
+                P2P_AP_PC_HOST, CLIENT_AP_PC_HOST -> "$base (PC hospeda)"
+                P2P_AP_PHONE_HOST, CLIENT_AP_PHONE_HOST -> "$base (celular hospeda)"
+                SYNC_P2P_LAN -> "$base (Sync)"
+                SYNC_P2P_AP_PC_HOST -> "$base (Sync, PC hospeda)"
+                SYNC_P2P_AP_PHONE_HOST -> "$base (Sync, celular hospeda)"
+                else -> base
+            }
+        }
 
     companion object {
         fun fromId(raw: String): TransportMethod? =
@@ -143,6 +189,9 @@ data class TransportWeights(
             TransportMethod.CLIENT_LAN.id to MethodWeights(0.5, 0.2, null, 0.4, -0.1),
             TransportMethod.CLIENT_AP_PHONE_HOST.id to MethodWeights(0.4, 0.1, -0.1, 0.2, -0.1),
             TransportMethod.CLIENT_AP_PC_HOST.id to MethodWeights(0.6, 0.2, null, 0.4, -0.1),
+            TransportMethod.SYNC_P2P_LAN.id to MethodWeights(0.9, 0.2, null, 0.4, -0.1),
+            TransportMethod.SYNC_P2P_AP_PC_HOST.id to MethodWeights(0.8, 0.2, null, 0.4, -0.1),
+            TransportMethod.SYNC_P2P_AP_PHONE_HOST.id to MethodWeights(0.5, 0.1, -0.1, 0.2, -0.1),
             TransportMethod.P2P_REMOTE.id to MethodWeights(0.8, 0.3, -0.5, 0.4, -0.1),
             TransportMethod.HUB.id to MethodWeights(0.7, 0.3, -0.4, 0.4, -0.1),
             TransportMethod.WIFI_DIRECT.id to MethodWeights(0.3, null, null, 0.3, -0.1),

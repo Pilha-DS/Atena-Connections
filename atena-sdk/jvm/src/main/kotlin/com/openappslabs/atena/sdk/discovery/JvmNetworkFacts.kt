@@ -39,12 +39,19 @@ class JvmNetworkFacts(
             name.startsWith("cdc") || name.startsWith("ppp"))
         val wifi = name != null && (name.startsWith("wl") || name.startsWith("wlan") ||
             isWirelessInterface(name))
+        val ethernet = name != null && !wifi && !cellular &&
+            (name.startsWith("en") || name.startsWith("eth") || name.startsWith("eno") ||
+                name.startsWith("ens") || name.startsWith("enp"))
+        val vpn = name != null && (name.startsWith("tun") || name.startsWith("tap") ||
+            name.startsWith("wg") || name.startsWith("tailscale"))
         return NetworkFacts(
             interfaceName = name,
             wifi = wifi,
             cellular = cellular,
             // Desktop has no OS metering flag; cellular is the proxy we have.
-            metered = cellular
+            metered = cellular,
+            ethernet = ethernet,
+            vpn = vpn
         )
     }
 

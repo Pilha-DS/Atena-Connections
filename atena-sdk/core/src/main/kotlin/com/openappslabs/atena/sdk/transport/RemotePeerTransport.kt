@@ -55,6 +55,8 @@ class RemotePeerTransport(
     private val http: HttpClient = defaultClient()
 ) : AppTransport {
 
+    override val usesInternet: Boolean get() = true
+
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val selfInbox: String = "$selfDeviceId.sdk"
     /** Last relay sequence already consumed, so answers are not re-read. */

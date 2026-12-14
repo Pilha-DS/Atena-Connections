@@ -26,9 +26,24 @@ class AndroidNetworkCost(context: Context) {
         it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     } ?: false
 
-    /** Mobile data or a metered hotspot: the hub may cost the user money. */
+    /**
+     * Mobile data or a metered hotspot: the hub may cost the user money.
+     * Default policy treats cellular as disallowed even if the OS does not
+     * flag it as metered, so check the transport too.
+     */
     fun isMetered(): Boolean = capabilities()?.let {
-        !it.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+        it.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+            !it.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+    } ?: false
+
+    /** True only on clearly unmetered Wi-Fi/Ethernet (default SDK policy). */
+    fun allowsByDefault(): Boolean = capabilities()?.let {
+        val local = it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            it.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+        val cellular = it.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+        val unmetered = it.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+        val vpn = it.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        local && !cellular && unmetered && !vpn
     } ?: false
 
     /** `"wifi"`, `"ethernet"`, `"cellular"`, `"none"`. */

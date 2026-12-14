@@ -32,12 +32,20 @@ class AndroidNetworkFacts(context: Context) : NetworkFactsProvider {
         val properties = manager.getLinkProperties(network)
         val cellular = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
         val wifi = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+        val ethernet = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+        val vpn = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
         val metered = !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+        // Hotspot detection is not reliable across Android versions; the
+        // interface classification (Wi-Fi/Ethernet/cellular) is authoritative.
+        val hotspot = false
         return NetworkFacts(
             interfaceName = properties?.interfaceName,
             wifi = wifi,
             cellular = cellular,
-            metered = metered
+            metered = metered,
+            ethernet = ethernet,
+            vpn = vpn,
+            hotspot = hotspot
         )
     }
 

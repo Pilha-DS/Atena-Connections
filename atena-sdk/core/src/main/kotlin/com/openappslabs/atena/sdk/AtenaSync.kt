@@ -1,0 +1,706 @@
+/*
+ * Copyright (c) 2026 Open Apps Labs
+ *
+ * This file is part of Atena SDK
+ */
+
+package com.openappslabs.atena.sdk
+
+import com.openappslabs.atena.sdk.client.AppStreamClient
+import com.openappslabs.atena.sdk.engine.EmbeddedBinding
+import com.openappslabs.atena.sdk.engine.EmbeddedRuntime
+import com.openappslabs.atena.sdk.engine.SelectionPolicy
+import com.openappslabs.atena.sdk.engine.SyncMethod
+import com.openappslabs.atena.sdk.engine.SyncMethodCandidate
+import com.openappslabs.atena.sdk.engine.SyncMethodPlan
+import com.openappslabs.atena.sdk.engine.SyncMethodSelector
+import com.openappslabs.atena.sdk.engine.SyncMethods
+import com.openappslabs.atena.sdk.engine.SyncMode
+import com.openappslabs.atena.sdk.model.AppStreamDto
+import com.openappslabs.atena.sdk.model.AppStreamPushRequest
+import com.openappslabs.atena.sdk.model.AppStreamSummaryDto
+import com.openappslabs.atena.sdk.network.NetworkBlockedException
+import com.openappslabs.atena.sdk.network.NetworkGate
+import com.openappslabs.atena.sdk.network.NetworkPolicy
+import com.openappslabs.atena.sdk.peer.AppStreamActivity
+import com.openappslabs.atena.sdk.queue.DeliveryJournal
+import com.openappslabs.atena.sdk.queue.DeliveryRecord
+import com.openappslabs.atena.sdk.queue.DeliveryState
+import com.openappslabs.atena.sdk.selection.NetworkFacts
+import com.openappslabs.atena.sdk.selection.NetworkFactsProvider
+import com.openappslabs.atena.sdk.selection.TransportPlan
+import com.openappslabs.atena.sdk.selection.TransportWeights
+import com.openappslabs.atena.sdk.state.ActivationReason
+import com.openappslabs.atena.sdk.state.ComponentStatus
+import com.openappslabs.atena.sdk.state.EventDrivenCoordinator
+import com.openappslabs.atena.sdk.state.OperationalState
+import com.openappslabs.atena.sdk.state.ProcessResult
+import com.openappslabs.atena.sdk.state.RuntimeConfig
+import com.openappslabs.atena.sdk.store.AppStreams
+import com.openappslabs.atena.sdk.store.PushOutcome
+import com.openappslabs.atena.sdk.store.ScopedStreams
+import com.openappslabs.atena.sdk.store.StreamKey
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonElement
+import org.slf4j.LoggerFactory
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Unified public configuration of the SDK. An app only describes its identity,
+ * the streams it owns, which methods/network are allowed and its credentials;
+ * method construction, transport selection, fallback and lifecycle stay inside
+ * the SDK.
+ */
+data class AtenaSyncConfig(
+    val appId: String,
+    val deviceId: String,
+    val deviceName: String = "",
+    /** AUTO prioritizes the Sync service; MANUAL follows [manualOrder]. */
+    val selectionPolicy: SelectionPolicy = SelectionPolicy.AUTO,
+    /** Methods the app/user allowed. AUTO still suppresses redundant ones. */
+    val enabledModes: Set<SyncMode> = SyncMode.entries.toSet(),
+    /** Order used both by MANUAL and as tie-break preference. */
+    val manualOrder: List<SyncMode> = listOf(SyncMode.SERVICE, SyncMode.EMBEDDED, SyncMode.HUB),
+    val networkPolicy: NetworkPolicy = NetworkPolicy.WIFI_ONLY,
+    val runtime: RuntimeConfig = RuntimeConfig(),
+    val serviceBaseUrl: String = "",
+    val serviceToken: String = "",
+    val hubBaseUrl: String = "",
+    val hubToken: String = "",
+    /** Streams owned by this app; empty means every stream in the replica. */
+    val streams: Set<StreamKey> = emptySet()
+)
+
+/** Result of one convergence round, surfaced to the app. */
+data class SyncOutcome(
+    val executed: Boolean = false,
+    val changes: Int = 0,
+    val applied: Int = 0,
+    val error: String? = null,
+    val waitingReason: String? = null,
+    val methods: Map<SyncMode, Boolean> = emptyMap(),
+    val plan: SyncMethodPlan? = null,
+    val transport: TransportPlan? = null
+)
+
+/**
+ * Single entry point for applications.
+ *
+ * The app keeps its own domain storage and only:
+ *  - registers the streams it owns and a callback to apply received snapshots;
+ *  - publishes local changes ([publish]/[remove]) or signals [notifyChange];
+ *  - controls lifecycle ([start]/[stop]/[close]) and observes [state]/[status].
+ *
+ * Everything else — method selection (AUTO/MANUAL), network policy, embedded
+ * server/discovery, service/hub clients, event debouncing, backoff, pending
+ * outbox and durability — is owned here.
+ */
+class AtenaSync(
+    val config: AtenaSyncConfig,
+    baseStore: AppStreams,
+    private val networkFacts: NetworkFactsProvider = NetworkFactsProvider { NetworkFacts.UNKNOWN },
+    private val embeddedBinding: EmbeddedBinding? = null,
+    private val journal: DeliveryJournal? = null,
+    private val onRemoteStream: (suspend (AppStreamDto) -> Unit)? = null,
+    providedScope: CoroutineScope? = null,
+    private val clock: () -> Long = { System.currentTimeMillis() }
+) {
+    private val log = LoggerFactory.getLogger(AtenaSync::class.java)
+    private val scope: CoroutineScope = providedScope ?: CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val ownsScope: Boolean = providedScope == null
+
+    private val store: AppStreams = if (config.streams.isEmpty()) {
+        baseStore
+    } else {
+        ScopedStreams(baseStore, config.streams)
+    }
+
+    private val gate = NetworkGate(policy = { config.networkPolicy }, facts = networkFacts)
+    private val selector = SyncMethodSelector(weights = { TransportWeights() }, clock = clock)
+    private val appliers = ConcurrentHashMap<StreamKey, suspend (AppStreamDto) -> Unit>()
+
+    @Volatile
+    private var embeddedRuntime: EmbeddedRuntime? = null
+    @Volatile
+    private var serviceMethod: SyncMethod? = null
+    @Volatile
+    private var hubMethod: SyncMethod? = null
+    @Volatile
+    private var serviceProbeOk: Boolean = false
+    @Volatile
+    private var serviceProbeAt: Long = 0L
+    @Volatile
+    private var lastPlan: SyncMethodPlan? = null
+    @Volatile
+    private var lastOutcome: SyncOutcome = SyncOutcome()
+
+    private val coordinator = EventDrivenCoordinator(scope, config.runtime) { reason ->
+        executeRound(reason)
+    }
+
+    val state: StateFlow<OperationalState> get() = coordinator.state
+    val status: StateFlow<ComponentStatus> get() = coordinator.status
+    val methodPlan: SyncMethodPlan? get() = lastPlan
+    val lastSyncOutcome: SyncOutcome get() = lastOutcome
+    val lastTransportPlan: TransportPlan?
+        get() = serviceMethod?.lastPlan ?: embeddedRuntime?.lastPlan ?: hubMethod?.lastPlan
+    val pendingChanges: Int get() = pendingCount()
+
+    /** Pending durable records belonging to this SDK's configured app. */
+    private fun pendingRecords(): List<DeliveryRecord> =
+        journal?.allPending()?.filter { it.appId == config.appId }.orEmpty()
+
+    private fun pendingCount(): Int = pendingRecords().size
+
+    /**
+     * Registers how the app applies a remote snapshot of one stream. The
+     * callback is idempotent by contract: the SDK may call it again after a
+     * restart or a retry.
+     */
+    fun registerStream(
+        appId: String = config.appId,
+        atenaId: String,
+        apply: suspend (AppStreamDto) -> Unit
+    ) {
+        appliers[StreamKey(appId, atenaId)] = apply
+    }
+
+    fun start() {
+        coordinator.start()
+        updateStatus { it.copy(networkReason = gate.check().reason) }
+    }
+
+    fun stop() {
+        coordinator.stop()
+        closeTransports()
+        embeddedRuntime?.stop()
+        serviceProbeOk = false
+        serviceProbeAt = 0L
+    }
+
+    fun close() {
+        stop()
+        runCatching { embeddedRuntime?.stop() }
+        embeddedRuntime = null
+        if (ownsScope) scope.cancel()
+    }
+
+    /** Marks local state changed and asks for a debounced round. */
+    fun notifyChange(reason: ActivationReason = ActivationReason.APP_CHANGE) {
+        if (!coordinator.isRunning) coordinator.start()
+        coordinator.trigger(reason)
+    }
+
+    /** OS/network callback: policy changed or connectivity recovered. */
+    fun notifyNetworkChanged() {
+        if (!coordinator.isRunning) coordinator.start()
+        val decision = gate.check()
+        updateStatus {
+            it.copy(
+                networkReason = decision.reason,
+                networkDetail = decision.detail
+            )
+        }
+        if (decision.allowed) coordinator.notifyNetworkAvailable() else coordinator.trigger(ActivationReason.APP_CHANGE)
+    }
+
+    /**
+     * Records a local write durably and schedules replication. The clock is
+     * monotonic per stream (`max(now, previous + 1)`), so pulls can never be
+     * mistaken for new local edits.
+     */
+    suspend fun publish(
+        appId: String = config.appId,
+        atenaId: String,
+        contract: String,
+        data: JsonElement,
+        immediate: Boolean = false,
+        syncNow: Boolean? = null,
+        /** Set false when the caller will drive a round explicitly right after. */
+        scheduleSync: Boolean = true
+    ): PushOutcome {
+        val current = store.read(appId, atenaId)
+        val updatedAt = maxOf(clock(), (current?.updatedAt ?: 0L) + 1L)
+        val outcome = store.push(
+            appId,
+            atenaId,
+            AppStreamPushRequest(
+                contract = contract,
+                updatedAt = updatedAt,
+                originDeviceId = config.deviceId,
+                data = data
+            )
+        )
+        when (outcome) {
+            is PushOutcome.Applied -> {
+                val stream = outcome.stream
+                journal?.enqueue(
+                    appId = appId,
+                    atenaId = atenaId,
+                    updatedAt = stream.updatedAt,
+                    originDeviceId = stream.originDeviceId,
+                    deleted = stream.deleted,
+                    now = clock()
+                )
+                updateStatus { it.copy(pendingChanges = if (journal != null) pendingCount() else it.pendingChanges) }
+                if (immediate || syncNow == true) {
+                    syncNow()
+                } else if (scheduleSync) {
+                    notifyChange(ActivationReason.APP_CHANGE)
+                }
+            }
+            else -> Unit
+        }
+        return outcome
+    }
+
+    /** Records a real deletion with the same clock rule as [publish]. */
+    suspend fun remove(
+        appId: String = config.appId,
+        atenaId: String,
+        immediate: Boolean = false,
+        syncNow: Boolean? = null,
+        scheduleSync: Boolean = true
+    ): AppStreamDto? {
+        val current = store.read(appId, atenaId) ?: return null
+        val version = maxOf(clock(), current.updatedAt + 1L)
+        val removed = store.delete(appId, atenaId, version) ?: return null
+        journal?.enqueue(
+            appId = appId,
+            atenaId = atenaId,
+            updatedAt = removed.updatedAt,
+            originDeviceId = removed.originDeviceId,
+            deleted = true,
+            now = clock()
+        )
+        updateStatus { it.copy(pendingChanges = if (journal != null) pendingCount() else it.pendingChanges) }
+        if (immediate || syncNow == true) {
+            syncNow()
+        } else if (scheduleSync) {
+            notifyChange(ActivationReason.APP_CHANGE)
+        }
+        return removed
+    }
+
+    fun snapshot(appId: String = config.appId, atenaId: String): AppStreamDto? =
+        store.read(appId, atenaId)
+
+    /** Runs one round immediately, bypassing debounce. */
+    suspend fun syncNow(reason: ActivationReason = ActivationReason.MANUAL_REQUEST): SyncOutcome {
+        if (!coordinator.isRunning) coordinator.start()
+        coordinator.runNow(reason)
+        return lastOutcome
+    }
+
+    // --- Round execution --------------------------------------------------
+
+    private suspend fun executeRound(reason: ActivationReason): ProcessResult {
+        val decision = gate.check()
+        updateStatus {
+            it.copy(
+                networkReason = decision.reason,
+                networkDetail = decision.detail,
+                lastActivationReason = reason.id
+            )
+        }
+        if (!decision.allowed) {
+            // Policy blocks internet routes, not local work. Embedded LAN/AP
+            // lanes and the loopback service stay allowed; Hub and any
+            // non-local service endpoint are excluded in buildPlan().
+            pendingRecords().forEach { rec ->
+                if (config.enabledModes.any { it == SyncMode.HUB } ||
+                    (SyncMode.SERVICE in config.enabledModes && !isLocalEndpoint(config.serviceBaseUrl))
+                ) {
+                    runCatching { journal?.markWaiting(rec.id, decision.reason ?: "network_blocked") }
+                }
+            }
+        }
+
+        val enabled = config.enabledModes
+        val hasAnyConfigured = enabled.any { mode ->
+            when (mode) {
+                SyncMode.SERVICE -> config.serviceBaseUrl.isNotBlank() && config.serviceToken.isNotBlank()
+                SyncMode.EMBEDDED -> embeddedBinding != null && embeddedBinding.token.isNotBlank()
+                SyncMode.HUB -> config.hubBaseUrl.isNotBlank() && config.hubToken.isNotBlank()
+            }
+        }
+        if (!hasAnyConfigured) {
+            val message = "no sync method has all the required fields"
+            lastOutcome = SyncOutcome(executed = false, error = message)
+            updateStatus { it.copy(lastError = message) }
+            return ProcessResult(executed = false, error = message, retryable = false)
+        }
+
+        val pendingAtStart = pendingRecords()
+        val before = store.list(limit = Int.MAX_VALUE).associateBy { key(it) }
+        var totalChanges = 0
+        val errors = mutableListOf<String>()
+        val methodOk = linkedMapOf<SyncMode, Boolean>()
+        var totalExecuted = false
+        var waitingReason: String? = null
+        var fallbackAttempted = false
+
+        while (true) {
+            val plan = buildPlan()
+            lastPlan = plan
+            if (plan.effectiveModes.isEmpty()) {
+                // When the only configured methods are internet-bound and the
+                // network policy denied the route, surface the policy reason
+                // rather than the generic "no eligible method".
+                val hasLocalConfigured =
+                    (SyncMode.EMBEDDED in enabled && embeddedBinding != null && embeddedBinding.token.isNotBlank()) ||
+                        (SyncMode.SERVICE in enabled &&
+                            config.serviceBaseUrl.isNotBlank() &&
+                            config.serviceToken.isNotBlank() &&
+                            isLocalEndpoint(config.serviceBaseUrl))
+                waitingReason = if (!decision.allowed && !hasLocalConfigured) {
+                    decision.reason ?: plan.reason
+                } else {
+                    plan.reason
+                }
+                break
+            }
+
+            // Keep embedded resources only while they are actually needed.
+            if (SyncMode.EMBEDDED !in plan.effectiveModes &&
+                SyncMode.SERVICE in plan.effectiveModes &&
+                config.selectionPolicy == SelectionPolicy.AUTO
+            ) {
+                embeddedRuntime?.stop()
+            }
+
+            var serviceFailedThisPass = false
+            for (mode in plan.effectiveModes) {
+                val method = try {
+                    methodFor(mode)
+                } catch (error: Exception) {
+                    errors += error.message ?: "method ${mode.name} unavailable"
+                    methodOk[mode] = false
+                    selector.reportFailure(mode)
+                    if (mode == SyncMode.SERVICE) serviceFailedThisPass = true
+                    continue
+                }
+                if (method == null) {
+                    methodOk[mode] = false
+                    continue
+                }
+                try {
+                    val changes = method.converge()
+                    totalChanges += changes
+                    totalExecuted = true
+                    methodOk[mode] = true
+                    selector.reportSuccess(mode)
+                    // A silent embedded round (no peers reached) must not
+                    // acknowledge the durable outbox; it stays pending.
+                    if (method.reachedDestination) confirmPending(pendingAtStart, mode)
+                    updateStatus { status ->
+                        status.copy(
+                            lastError = null,
+                            selectedTransport = method.lastPlan?.selected,
+                            selectedMethod = mode.name
+                        )
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (blocked: NetworkBlockedException) {
+                    waitingReason = blocked.reason
+                    methodOk[mode] = false
+                    break
+                } catch (error: Exception) {
+                    val message = error.message ?: error::class.java.simpleName
+                    errors += message
+                    methodOk[mode] = false
+                    selector.reportFailure(mode)
+                    if (mode == SyncMode.SERVICE) {
+                        serviceFailedThisPass = true
+                    }
+                    log.debug("{} converge failed: {}", mode, message)
+                }
+            }
+
+            if (waitingReason != null) break
+
+            // AUTO fallback: the service was considered healthy by the probe
+            // but the round failed (e.g. it stopped between probe and request).
+            // Immediately re-evaluate without it so Embedded/Hub can take over.
+            if (serviceFailedThisPass &&
+                config.selectionPolicy == SelectionPolicy.AUTO &&
+                !fallbackAttempted
+            ) {
+                fallbackAttempted = true
+                serviceProbeOk = false
+                serviceProbeAt = clock()
+                continue
+            }
+            break
+        }
+
+        val after = store.list(limit = Int.MAX_VALUE).associateBy { key(it) }
+        var applied = 0
+        for ((id, summary) in after) {
+            val previous = before[id]
+            val changed = previous == null ||
+                previous.revision != summary.revision ||
+                previous.updatedAt != summary.updatedAt ||
+                previous.originDeviceId != summary.originDeviceId ||
+                previous.deleted != summary.deleted
+            if (!changed) continue
+            // Local publishes are already reflected in `before`; anything that
+            // changed during the round came from a remote peer/service/hub.
+            applied++
+            val stream = store.read(summary.appId, summary.atenaId) ?: continue
+            deliverRemote(stream)
+        }
+
+        val firstError = errors.firstOrNull()
+        val anyOk = methodOk.values.any { it }
+        val error = when {
+            waitingReason != null -> null
+            anyOk -> null
+            firstError != null -> firstError
+            else -> null
+        }
+        val effectiveWaiting = when {
+            waitingReason != null -> waitingReason
+            error == null && !totalExecuted && !decision.allowed -> decision.reason ?: "network_blocked"
+            error == null && !totalExecuted && methodOk.isNotEmpty() -> "no_eligible_method"
+            else -> null
+        }
+
+        val transportPlan = lastTransportPlan
+        lastOutcome = SyncOutcome(
+            executed = totalExecuted,
+            changes = totalChanges,
+            applied = applied,
+            error = error,
+            waitingReason = effectiveWaiting,
+            methods = methodOk,
+            plan = lastPlan,
+            transport = transportPlan
+        )
+
+        updateStatus { status ->
+            status.copy(
+                selectedMethod = lastPlan?.selected?.name,
+                selectedTransport = transportPlan?.selected,
+                selectionReason = lastPlan?.reason ?: "",
+                pendingChanges = if (journal != null) pendingCount() else status.pendingChanges,
+                lastError = error ?: waitingReason,
+                lastSyncAt = if (totalExecuted) clock() else status.lastSyncAt
+            )
+        }
+
+        // When a local change is still queued after a successful round, ask
+        // the coordinator for one more pass without creating a busy loop.
+        val stillPending = pendingRecords().any { rec ->
+            pendingAtStart.none { it.id == rec.id }
+        }
+        if (error != null) {
+            return ProcessResult(executed = totalExecuted, error = error, retryable = true)
+        }
+        if (effectiveWaiting != null) {
+            return ProcessResult(
+                executed = totalExecuted,
+                waitingReason = effectiveWaiting,
+                retryable = true
+            )
+        }
+        return ProcessResult(
+            executed = totalExecuted,
+            changed = totalChanges > 0 || applied > 0,
+            more = stillPending
+        )
+    }
+
+    private suspend fun buildPlan(): SyncMethodPlan {
+        val now = clock()
+        val enabled = config.enabledModes
+        val decision = gate.check()
+        val networkAllowed = decision.allowed
+        val serviceLocal = isLocalEndpoint(config.serviceBaseUrl)
+        val candidates = mutableListOf<SyncMethodCandidate>()
+
+        // SERVICE: probe the daemon health (its local availability), not the
+        // health of remote hub hops it may perform on our behalf. Loopback is
+        // local traffic and is allowed even when the default route is mobile.
+        val serviceConfigured = SyncMode.SERVICE in enabled &&
+            config.serviceBaseUrl.isNotBlank() && config.serviceToken.isNotBlank()
+        var serviceAvailable = false
+        var serviceReason: String? = "not_configured"
+        if (serviceConfigured) {
+            if (!serviceLocal && !networkAllowed) {
+                serviceReason = decision.reason ?: "network_blocked"
+            } else {
+                if (!serviceProbeOk || now - serviceProbeAt > SERVICE_PROBE_TTL_MS) {
+                    serviceProbeOk = runCatching {
+                        val client = AppStreamClient()
+                        try {
+                            client.ping(config.serviceBaseUrl, config.serviceToken)
+                        } finally {
+                            client.close()
+                        }
+                    }.getOrDefault(false)
+                    serviceProbeAt = now
+                    if (serviceProbeOk) selector.reportSuccess(SyncMode.SERVICE)
+                }
+                serviceAvailable = serviceProbeOk
+                serviceReason = if (serviceProbeOk) null else "service_unreachable"
+            }
+        }
+        candidates += SyncMethodCandidate(
+            mode = SyncMode.SERVICE,
+            configured = serviceConfigured,
+            authorized = true,
+            available = serviceAvailable,
+            healthy = serviceAvailable,
+            reason = serviceReason
+        )
+
+        val embeddedConfigured = SyncMode.EMBEDDED in enabled &&
+            embeddedBinding != null && embeddedBinding.token.isNotBlank()
+        candidates += SyncMethodCandidate(
+            mode = SyncMode.EMBEDDED,
+            configured = embeddedConfigured,
+            authorized = true,
+            available = embeddedConfigured,
+            healthy = embeddedConfigured,
+            reason = if (embeddedConfigured) null else "not_configured"
+        )
+
+        val hubConfigured = SyncMode.HUB in enabled && config.hubBaseUrl.isNotBlank()
+        val hubAuthorized = hubConfigured && config.hubToken.isNotBlank()
+        candidates += SyncMethodCandidate(
+            mode = SyncMode.HUB,
+            configured = hubConfigured,
+            authorized = hubAuthorized,
+            available = hubConfigured && hubAuthorized && networkAllowed,
+            healthy = hubConfigured && hubAuthorized && networkAllowed,
+            reason = when {
+                !hubConfigured -> "not_configured"
+                !hubAuthorized -> "not_authorized"
+                !networkAllowed -> decision.reason ?: "network_blocked"
+                else -> null
+            }
+        )
+
+        return selector.plan(
+            policy = config.selectionPolicy,
+            candidates = candidates,
+            manualOrder = config.manualOrder
+        ).also { plan ->
+            updateStatus {
+                it.copy(
+                    selectedMethod = plan.selected?.name,
+                    selectionReason = plan.reason
+                )
+            }
+        }
+    }
+
+    private fun methodFor(mode: SyncMode): SyncMethod? = when (mode) {
+        SyncMode.EMBEDDED -> {
+            val binding = embeddedBinding ?: return null
+            val runtime = embeddedRuntime ?: EmbeddedRuntime(
+                deviceId = config.deviceId,
+                binding = binding,
+                store = store,
+                weights = { TransportWeights() },
+                networkGate = gate,
+                onPeerActivity = { activity -> handlePeerActivity(activity) },
+                onReplicationEvent = { event ->
+                    if (event.pushed) {
+                        notifyChange(ActivationReason.APP_CHANGE)
+                    }
+                },
+                onPeerFound = { notifyChange(ActivationReason.PEER_DISCOVERED) }
+            ).also { embeddedRuntime = it }
+            runtime.start()
+        }
+        SyncMode.SERVICE -> serviceMethod ?: if (
+            config.serviceBaseUrl.isNotBlank() && config.serviceToken.isNotBlank()
+        ) {
+            SyncMethods.service(
+                baseUrl = { config.serviceBaseUrl },
+                token = { config.serviceToken },
+                store = store,
+                networkGate = gate
+            ).also { serviceMethod = it }
+        } else {
+            null
+        }
+        SyncMode.HUB -> hubMethod ?: if (
+            config.hubBaseUrl.isNotBlank() && config.hubToken.isNotBlank()
+        ) {
+            SyncMethods.hub(
+                baseUrl = { config.hubBaseUrl },
+                token = { config.hubToken },
+                store = store,
+                networkGate = gate
+            ).also { hubMethod = it }
+        } else {
+            null
+        }
+    }
+
+    private fun handlePeerActivity(activity: AppStreamActivity) {
+        if (!coordinator.isRunning) coordinator.start()
+        val stream = store.read(activity.appId, activity.atenaId)
+        if (stream != null) {
+            scope.launch {
+                deliverRemote(stream)
+                notifyChange(ActivationReason.PEER_REQUEST)
+            }
+        } else {
+            notifyChange(ActivationReason.PEER_REQUEST)
+        }
+    }
+
+    private suspend fun deliverRemote(stream: AppStreamDto) {
+        val callback = appliers[StreamKey(stream.appId, stream.atenaId)] ?: onRemoteStream
+        if (callback == null) return
+        runCatching { callback(stream) }.onFailure {
+            log.warn("app callback for {}/{} failed: {}", stream.appId, stream.atenaId, it.message)
+        }
+    }
+
+    private fun confirmPending(records: List<DeliveryRecord>, mode: SyncMode) {
+        val activeJournal = journal ?: return
+        for (record in records) {
+            if (record.state == DeliveryState.DELIVERED && mode.name in record.confirmedBy) continue
+            activeJournal.markDelivered(record.id, mode.name, clock())
+        }
+    }
+
+    private fun updateStatus(transform: (ComponentStatus) -> ComponentStatus) {
+        coordinator.updateStatus(transform)
+    }
+
+    private fun closeTransports() {
+        runCatching { serviceMethod?.close() }
+        serviceMethod = null
+        runCatching { hubMethod?.close() }
+        hubMethod = null
+    }
+
+    private fun isLocalEndpoint(url: String): Boolean {
+        val host = url.trim()
+            .removePrefix("http://")
+            .removePrefix("https://")
+            .substringBefore('/')
+            .let { if (it.startsWith("[")) it.substringAfter('[').substringBefore(']') else it.substringBefore(':') }
+            .lowercase()
+        return host == "localhost" || host == "127.0.0.1" || host == "::1"
+    }
+
+    private fun key(summary: AppStreamSummaryDto): String = "${summary.appId}/${summary.atenaId}"
+
+    companion object {
+        const val SERVICE_PROBE_TTL_MS = 3_000L
+    }
+}

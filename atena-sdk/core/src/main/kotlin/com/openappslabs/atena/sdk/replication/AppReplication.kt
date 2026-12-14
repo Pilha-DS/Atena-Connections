@@ -8,6 +8,8 @@ package com.openappslabs.atena.sdk.replication
 
 import com.openappslabs.atena.sdk.discovery.DiscoveredPeer
 import com.openappslabs.atena.sdk.discovery.PeerSource
+import com.openappslabs.atena.sdk.network.NetworkBlockedException
+import com.openappslabs.atena.sdk.network.NetworkGate
 import com.openappslabs.atena.sdk.selection.TransportCandidate
 import com.openappslabs.atena.sdk.selection.TransportFacts
 import com.openappslabs.atena.sdk.selection.TransportMethod
@@ -50,7 +52,8 @@ class AppReplication(
     private val transports: List<AppTransport>,
     private val activity: ((AppReplicationEvent) -> Unit)? = null,
     private val weights: () -> TransportWeights = { TransportWeights() },
-    private val selector: TransportSelector = TransportSelector(weights)
+    private val selector: TransportSelector = TransportSelector(weights),
+    private val networkGate: NetworkGate? = null
 ) {
     private val log = LoggerFactory.getLogger(AppReplication::class.java)
     private val mutex = Mutex()
@@ -62,6 +65,11 @@ class AppReplication(
     var lastPlan: TransportPlan? = null
         private set
 
+    /** True when at least one peer answered during the last converge pass. */
+    @Volatile
+    var reachedInLastRound: Boolean = false
+        private set
+
     /** Decision per peer, so the UI can explain why a peer is not moving. */
     fun planFor(deviceId: String): TransportPlan? = lastPlans[deviceId]
 
@@ -70,9 +78,29 @@ class AppReplication(
     /** One full exchange with every reachable peer; returns streams changed. */
     suspend fun converge(): Int = mutex.withLock {
         var changed = 0
+        var reached = false
+        var blockedReason: String? = null
+        var blockedDetail: String = ""
+        var hadBlockedPeer = false
+        var hadLocalPeer = false
         for (peer in peers.peers()) {
-            // One lane per peer: the AP address only answers on the AP lane.
-            val available = transports.filter { it.available(peer) }
+            // Policy is evaluated per peer and again before any internet
+            // transfer. A local LAN/AP lane never spends mobile data, so it
+            // stays allowed even when the phone's default route is cellular.
+            val decision = networkGate?.check()
+            val allowed = decision?.allowed ?: true
+            val available = transports.filter { transport ->
+                transport.available(peer) && (allowed || !transport.usesInternet)
+            }
+            if (!allowed) {
+                blockedReason = decision?.reason ?: "network_blocked"
+                blockedDetail = decision?.detail.orEmpty()
+                if (available.isEmpty()) {
+                    hadBlockedPeer = true
+                    continue
+                }
+                hadLocalPeer = true
+            }
             val candidates = available.map { transport ->
                 val method = methodFor(transport, peer)
                 TransportCandidate(
@@ -96,12 +124,19 @@ class AppReplication(
                 log.debug("app replication: {} unreachable on {}", peer.deviceName, chosenMethod.id)
                 continue
             }
+            reached = true
 
             changed += runCatching {
                 convergence.converge(
                     remoteList = remoteList,
-                    pull = { appId, atenaId -> transport.pull(peer, appId, atenaId) },
-                    push = { snapshot -> transport.push(peer, snapshot) },
+                    pull = { appId, atenaId ->
+                        if (transport.usesInternet && networkGate?.allowed() == false) null
+                        else transport.pull(peer, appId, atenaId)
+                    },
+                    push = { snapshot ->
+                        if (transport.usesInternet && networkGate?.allowed() == false) false
+                        else transport.push(peer, snapshot)
+                    },
                     onActivity = { moved ->
                         activity?.invoke(
                             AppReplicationEvent(
@@ -119,7 +154,14 @@ class AppReplication(
                 log.debug("app replication with {} failed: {}", peer.deviceName, it.message)
             }.getOrDefault(0)
         }
+        reachedInLastRound = reached
         if (changed > 0) log.debug("app replication converged {} streams", changed)
+        if (hadBlockedPeer && !hadLocalPeer) {
+            throw NetworkBlockedException(
+                blockedReason ?: "network_blocked",
+                blockedDetail.ifEmpty { blockedReason ?: "network blocked" }
+            )
+        }
         changed
     }
 

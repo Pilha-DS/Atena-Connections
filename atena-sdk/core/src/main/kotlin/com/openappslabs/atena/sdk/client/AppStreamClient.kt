@@ -8,6 +8,7 @@ package com.openappslabs.atena.sdk.client
 
 import com.openappslabs.atena.sdk.model.AppStreamDto
 import com.openappslabs.atena.sdk.model.AppStreamListResponse
+import com.openappslabs.atena.sdk.network.NetworkGate
 import com.openappslabs.atena.sdk.model.AppStreamPushRequest
 import com.openappslabs.atena.sdk.model.AppStreamSummaryDto
 import io.ktor.client.HttpClient
@@ -38,8 +39,12 @@ import org.slf4j.LoggerFactory
  */
 class AppStreamClient(
     private val path: String = PATH_APPS_DAEMON,
-    private val timeoutMs: Long = TIMEOUT_MS
+    private val timeoutMs: Long = TIMEOUT_MS,
+    /** Optional policy gate applied before every request/transfer. */
+    private val networkGate: NetworkGate? = null
 ) {
+
+    private fun blocked(): Boolean = networkGate?.allowed() == false
 
     private val log = LoggerFactory.getLogger(AppStreamClient::class.java)
 
@@ -60,6 +65,7 @@ class AppStreamClient(
     }
 
     suspend fun ping(baseUrl: String, token: String = ""): Boolean = runCatching {
+        if (blocked()) return@runCatching false
         val response = http.get("${baseUrl.trimEnd('/')}/api/v1/ping") {
             timeout {
                 connectTimeoutMillis = 1_000
@@ -75,6 +81,7 @@ class AppStreamClient(
      * peer), which must not be confused with "peer has nothing".
      */
     suspend fun list(baseUrl: String, token: String): List<AppStreamSummaryDto>? = runCatching {
+        if (blocked()) return@runCatching null
         val response = http.get("${baseUrl.trimEnd('/')}$path") {
             header(HttpHeaders.Authorization, "Bearer $token")
         }
@@ -87,6 +94,7 @@ class AppStreamClient(
         .getOrNull()
 
     suspend fun pull(baseUrl: String, token: String, appId: String, atenaId: String): AppStreamDto? = runCatching {
+        if (blocked()) return@runCatching null
         val response = http.get("${baseUrl.trimEnd('/')}$path/$appId/$atenaId") {
             header(HttpHeaders.Authorization, "Bearer $token")
         }
@@ -99,6 +107,7 @@ class AppStreamClient(
      * has a different winner, and the next pull converges the other way.
      */
     suspend fun push(baseUrl: String, token: String, snapshot: AppStreamDto): Boolean = runCatching {
+        if (blocked()) return@runCatching false
         if (snapshot.deleted) {
             val response = http.delete(
                 "${baseUrl.trimEnd('/')}$path/${snapshot.appId}/${snapshot.atenaId}" +

@@ -35,9 +35,13 @@ class StreamConvergence(private val local: AppStreams) {
         remoteList: List<AppStreamSummaryDto>?,
         pull: suspend (appId: String, atenaId: String) -> AppStreamDto?,
         push: suspend (AppStreamDto) -> Boolean,
-        onActivity: ((ConvergedStream) -> Unit)? = null
+        onActivity: ((ConvergedStream) -> Unit)? = null,
+        onFailure: ((String) -> Unit)? = null
     ): Int {
-        if (remoteList == null) return 0
+        if (remoteList == null) {
+            onFailure?.invoke("remote list unavailable")
+            return 0
+        }
         val remoteById = remoteList.associateBy { key(it.appId, it.atenaId) }
         val localById = local.list(limit = LIST_LIMIT).associateBy { key(it.appId, it.atenaId) }
         var changed = 0
@@ -50,12 +54,18 @@ class StreamConvergence(private val local: AppStreams) {
                 if (push(snapshot)) {
                     changed++
                     onActivity?.invoke(ConvergedStream(snapshot.appId, snapshot.atenaId, pushed = true))
+                } else {
+                    onFailure?.invoke("push ${snapshot.appId}/${snapshot.atenaId} failed")
                 }
                 continue
             }
             if (isSameVersion(remote, localSummary)) continue
 
-            val remoteSnapshot = pull(localSummary.appId, localSummary.atenaId) ?: continue
+            val remoteSnapshot = pull(localSummary.appId, localSummary.atenaId)
+            if (remoteSnapshot == null) {
+                onFailure?.invoke("pull ${localSummary.appId}/${localSummary.atenaId} failed")
+                continue
+            }
             val localSnapshot = local.read(localSummary.appId, localSummary.atenaId) ?: continue
             if (streamWins(
                     remoteSnapshot.updatedAt, remoteSnapshot.originDeviceId,
@@ -74,6 +84,8 @@ class StreamConvergence(private val local: AppStreams) {
                 if (push(localSnapshot)) {
                     changed++
                     onActivity?.invoke(ConvergedStream(localSnapshot.appId, localSnapshot.atenaId, pushed = true))
+                } else {
+                    onFailure?.invoke("push ${localSnapshot.appId}/${localSnapshot.atenaId} failed")
                 }
             }
             // Equal clock and equal origin: the two replicas already agree.
@@ -82,7 +94,11 @@ class StreamConvergence(private val local: AppStreams) {
         // Streams only the peer has (first contact, or created on another device).
         for ((id, remote) in remoteById) {
             if (id in localById) continue
-            val snapshot = pull(remote.appId, remote.atenaId) ?: continue
+            val snapshot = pull(remote.appId, remote.atenaId)
+            if (snapshot == null) {
+                onFailure?.invoke("pull ${remote.appId}/${remote.atenaId} failed")
+                continue
+            }
             if (local.applyRemote(snapshot)) {
                 changed++
                 onActivity?.invoke(ConvergedStream(remote.appId, remote.atenaId, pushed = false))
