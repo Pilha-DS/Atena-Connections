@@ -17,16 +17,26 @@ import com.openappslabs.atena.sdk.state.OperationalState
 import com.openappslabs.atena.sdk.state.RuntimeConfig
 import com.openappslabs.atena.sdk.store.FileBlobStore
 import com.openappslabs.atena.sdk.store.FileStreamStore
+import io.ktor.http.HttpStatusCode
+import io.ktor.server.application.call
+import io.ktor.server.cio.CIO
+import io.ktor.server.engine.embeddedServer
+import io.ktor.server.response.respond
+import io.ktor.server.response.respondText
+import io.ktor.server.routing.get
+import io.ktor.server.routing.routing
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.net.ServerSocket
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -584,6 +594,279 @@ class AtenaSyncFacadeTest {
                 agenda.close()
                 jotter.close()
             }
+        }
+    }
+
+    @Test
+    fun autoWithAllModesSelectsOnlySyncAndNeverStartsEmbedded() = runBlocking {
+        TestSyncServer().start().use { server ->
+            val tmp = tempDir("facade-auto-all")
+            val embeddedPort = freePort()
+            val sync = AtenaSync(
+                config = AtenaSyncConfig(
+                    appId = "com.openappslabs.jotter",
+                    deviceId = "dev-a",
+                    enabledModes = setOf(SyncMode.SERVICE, SyncMode.EMBEDDED, SyncMode.HUB),
+                    serviceBaseUrl = server.baseUrl,
+                    serviceToken = server.token,
+                    hubBaseUrl = server.baseUrl,
+                    hubToken = server.token,
+                    runtime = fastRuntime()
+                ),
+                baseStore = store(tmp.resolve("store")),
+                networkFacts = NetworkFactsProvider { wifi },
+                embeddedBinding = EmbeddedBinding(
+                    port = embeddedPort,
+                    token = "embedded-secret",
+                    deviceName = "device-a",
+                    blobs = FileBlobStore(tmp.resolve("blobs")),
+                    manualPeers = emptyList()
+                )
+            )
+            try {
+                sync.start()
+                sync.publish(
+                    atenaId = "notes",
+                    contract = "application/json@1",
+                    data = buildJsonObject { put("text", "only-service") },
+                    scheduleSync = false
+                )
+                val round = sync.syncNow()
+                assertTrue(round.executed)
+                assertEquals(listOf(SyncMode.SERVICE), round.plan?.effectiveModes)
+                assertNull(round.methods[SyncMode.EMBEDDED])
+                assertNull(round.methods[SyncMode.HUB])
+                assertEquals(listOf(SyncMode.SERVICE), round.methods.keys.toList())
+                assertTrue(server.daemonRequests.get() > 0)
+                assertEquals(0, server.hubRequests.get())
+
+                // AUTO with a configured Sync service must not leave the
+                // embedded listener running as duplicate work.
+                val probe = com.openappslabs.atena.sdk.client.AppStreamClient()
+                try {
+                    assertNull(probe.list("http://127.0.0.1:$embeddedPort", "embedded-secret"))
+                } finally {
+                    probe.close()
+                }
+            } finally {
+                sync.close()
+            }
+        }
+    }
+
+    @Test
+    fun manualPolicyRunsOnlyExplicitlyConfiguredModes() = runBlocking {
+        TestSyncServer().start().use { server ->
+            val tmp = tempDir("facade-manual-subset")
+            val sync = AtenaSync(
+                config = AtenaSyncConfig(
+                    appId = "com.openappslabs.agenda",
+                    deviceId = "dev-a",
+                    selectionPolicy = SelectionPolicy.MANUAL,
+                    enabledModes = setOf(SyncMode.SERVICE, SyncMode.HUB),
+                    manualOrder = listOf(SyncMode.HUB),
+                    serviceBaseUrl = server.baseUrl,
+                    serviceToken = server.token,
+                    hubBaseUrl = server.baseUrl,
+                    hubToken = server.token,
+                    runtime = fastRuntime()
+                ),
+                baseStore = store(tmp),
+                networkFacts = NetworkFactsProvider { wifi }
+            )
+            try {
+                sync.start()
+                sync.publish(
+                    atenaId = "events",
+                    contract = "application/json@1",
+                    data = buildJsonObject { put("title", "explicit") },
+                    scheduleSync = false
+                )
+                val round = sync.syncNow()
+                assertTrue(round.executed)
+                assertEquals(listOf(SyncMode.HUB), round.plan?.effectiveModes)
+                assertEquals(listOf(SyncMode.HUB), round.methods.keys.toList())
+                assertEquals(0, server.daemonRequests.get())
+                assertTrue(server.hubRequests.get() > 0)
+            } finally {
+                sync.close()
+            }
+        }
+    }
+
+    @Test
+    fun idleSdkStaysStandbyWithoutRemoteRoundsUntilTriggered() = runBlocking {
+        TestSyncServer().start().use { server ->
+            val tmp = tempDir("facade-idle")
+            val sync = AtenaSync(
+                config = AtenaSyncConfig(
+                    appId = "com.openappslabs.jotter",
+                    deviceId = "dev-a",
+                    enabledModes = setOf(SyncMode.SERVICE),
+                    serviceBaseUrl = server.baseUrl,
+                    serviceToken = server.token,
+                    runtime = fastRuntime()
+                ),
+                baseStore = store(tmp),
+                networkFacts = NetworkFactsProvider { wifi }
+            )
+            try {
+                sync.start()
+                delay(150L)
+                assertEquals(0, server.daemonRequests.get(), "idle STANDBY must not run sync rounds")
+
+                sync.publish(
+                    atenaId = "notes",
+                    contract = "application/json@1",
+                    data = buildJsonObject { put("text", "idle") },
+                    scheduleSync = false
+                )
+                delay(100L)
+                assertEquals(0, server.daemonRequests.get(), "publish(scheduleSync=false) stays idle")
+
+                sync.notifyChange()
+                val deadline = System.nanoTime() + 2_000_000_000L
+                while (server.daemonRequests.get() == 0 && System.nanoTime() < deadline) {
+                    delay(5L)
+                }
+                assertTrue(server.daemonRequests.get() > 0, "event activation must run the round")
+            } finally {
+                sync.close()
+            }
+        }
+    }
+
+    @Test
+    fun embeddedListenerReceivesPeerRequestWhileActiveInStandby() = runBlocking {
+        val portA = freePort()
+        val portB = freePort()
+        val tmp = tempDir("facade-peer-listen")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val appliedOnA = CopyOnWriteArrayList<String>()
+
+        fun binding(port: Int, manualPeers: List<Pair<String, Int>>) = EmbeddedBinding(
+            port = port,
+            token = "embedded-secret",
+            deviceName = "device-$port",
+            blobs = FileBlobStore(tmp.resolve("blobs-$port")),
+            manualPeers = manualPeers
+        )
+
+        val a = AtenaSync(
+            config = AtenaSyncConfig(
+                appId = "com.openappslabs.jotter",
+                deviceId = "dev-a",
+                enabledModes = setOf(SyncMode.EMBEDDED),
+                runtime = fastRuntime()
+            ),
+            baseStore = store(tmp.resolve("a")),
+            networkFacts = NetworkFactsProvider { wifi },
+            embeddedBinding = binding(portA, emptyList()),
+            providedScope = scope
+        )
+        a.registerStream(atenaId = "notes") { appliedOnA += it.data.toString() }
+        val b = AtenaSync(
+            config = AtenaSyncConfig(
+                appId = "com.openappslabs.jotter",
+                deviceId = "dev-b",
+                enabledModes = setOf(SyncMode.EMBEDDED),
+                runtime = fastRuntime()
+            ),
+            baseStore = store(tmp.resolve("b")),
+            networkFacts = NetworkFactsProvider { wifi },
+            embeddedBinding = binding(portB, listOf("127.0.0.1" to portA)),
+            providedScope = scope
+        )
+        try {
+            a.start()
+            // start() brings up only the lightweight listener; no sync round
+            // was requested. Wait until the port accepts requests.
+            val probe = com.openappslabs.atena.sdk.client.AppStreamClient()
+            try {
+                val deadline = System.nanoTime() + 2_000_000_000L
+                while (probe.list("http://127.0.0.1:$portA", "embedded-secret") == null &&
+                    System.nanoTime() < deadline
+                ) {
+                    delay(10L)
+                }
+                assertNotNull(probe.list("http://127.0.0.1:$portA", "embedded-secret"))
+            } finally {
+                probe.close()
+            }
+
+            b.start()
+            b.publish(
+                atenaId = "notes",
+                contract = "application/json@1",
+                data = buildJsonObject { put("text", "from-peer") },
+                scheduleSync = false
+            )
+            assertTrue(b.syncNow().executed)
+
+            val deadline = System.nanoTime() + 2_000_000_000L
+            while (appliedOnA.none { "from-peer" in it } && System.nanoTime() < deadline) {
+                delay(10L)
+            }
+            assertTrue(
+                appliedOnA.any { "from-peer" in it },
+                "peer request received by the embedded listener must reach the app callback"
+            )
+        } finally {
+            a.close()
+            b.close()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun autoFallsBackToHubWhenSyncPingWorksButSyncEndpointFails() = runBlocking {
+        val broken = embeddedServer(CIO, host = "127.0.0.1", port = 0) {
+            routing {
+                get("/api/v1/ping") { call.respondText("pong") }
+                get("/v1/apps") { call.respond(HttpStatusCode.InternalServerError) }
+            }
+        }.also { it.start(wait = false) }
+        val brokenUrl = "http://127.0.0.1:${
+            runBlocking { broken.engine.resolvedConnectors().first().port }
+        }"
+        try {
+            TestSyncServer().start().use { hubServer ->
+                val tmp = tempDir("facade-service-fails")
+                val sync = AtenaSync(
+                    config = AtenaSyncConfig(
+                        appId = "com.openappslabs.jotter",
+                        deviceId = "dev-a",
+                        enabledModes = setOf(SyncMode.SERVICE, SyncMode.HUB),
+                        serviceBaseUrl = brokenUrl,
+                        serviceToken = hubServer.token,
+                        hubBaseUrl = hubServer.baseUrl,
+                        hubToken = hubServer.token,
+                        runtime = fastRuntime()
+                    ),
+                    baseStore = store(tmp),
+                    networkFacts = NetworkFactsProvider { wifi }
+                )
+                try {
+                    sync.start()
+                    sync.publish(
+                        atenaId = "notes",
+                        contract = "application/json@1",
+                        data = buildJsonObject { put("text", "fallback-half") },
+                        scheduleSync = false
+                    )
+                    val round = sync.syncNow()
+                    assertTrue(round.executed)
+                    assertEquals(true, round.methods[SyncMode.HUB])
+                    assertNull(round.methods[SyncMode.SERVICE])
+                    assertEquals(SyncMode.HUB, round.plan?.selected)
+                    assertTrue(hubServer.hubRequests.get() > 0)
+                    assertNotNull(hubServer.store.read("com.openappslabs.jotter", "notes"))
+                } finally {
+                    sync.close()
+                }
+            }
+        } finally {
+            broken.stop(gracePeriodMillis = 100, timeoutMillis = 1_000)
         }
     }
 

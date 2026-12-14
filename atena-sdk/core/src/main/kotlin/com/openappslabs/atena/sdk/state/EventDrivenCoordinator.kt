@@ -161,14 +161,23 @@ class EventDrivenCoordinator(
     /** Runs a round immediately and suspends until it finishes. */
     suspend fun runNow(reason: ActivationReason = ActivationReason.MANUAL_REQUEST): ProcessResult? {
         if (!started) return null
-        pendingReason = reason
+        // Manual rounds bypass and cover any debounced trigger waiting.
+        pendingReason = null
         debounceJob?.cancel()
         retryJob?.cancel()
         idleJob?.cancel()
         transition(OperationalState.ACTIVE, reason.id)
-        return runMutex.withLock {
+        val result = runMutex.withLock {
             executeOnce(reason)
         }
+        // If an event arrived while the manual round was running, re-offer it
+        // instead of dropping it or leaving a stale pending reason behind.
+        val pending = pendingReason
+        if (pending != null && started) {
+            pendingReason = null
+            if (state.value == OperationalState.STANDBY) trigger(pending) else offer(pending)
+        }
+        return result
     }
 
     fun updateStatus(transform: (ComponentStatus) -> ComponentStatus) {

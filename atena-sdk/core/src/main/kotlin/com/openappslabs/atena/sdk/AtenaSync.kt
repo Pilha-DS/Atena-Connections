@@ -174,6 +174,15 @@ class AtenaSync(
     fun start() {
         coordinator.start()
         updateStatus { it.copy(networkReason = gate.check().reason) }
+        // Embedded keeps only its lightweight peer listener in STANDBY while
+        // it is responsible for sync. Heavy replication still runs only on
+        // activation events. In AUTO with a configured Sync service, the
+        // listener starts only if a round falls back to Embedded.
+        if (shouldPreStartEmbedded()) {
+            runCatching { ensureEmbeddedRuntime() }.onFailure {
+                log.warn("embedded listener did not start: {}", it.message)
+            }
+        }
     }
 
     fun stop() {
@@ -537,7 +546,11 @@ class AtenaSync(
             if (!serviceLocal && !networkAllowed) {
                 serviceReason = decision.reason ?: "network_blocked"
             } else {
-                if (!serviceProbeOk || now - serviceProbeAt > SERVICE_PROBE_TTL_MS) {
+                // Probe at most once per TTL. After a failed converge we keep
+                // the probe result cached until the TTL expires, so the same
+                // round can fall back to EMBEDDED/HUB instead of immediately
+                // re-selecting a service that just failed.
+                if (serviceProbeAt == 0L || now - serviceProbeAt >= SERVICE_PROBE_TTL_MS) {
                     serviceProbeOk = runCatching {
                         val client = AppStreamClient()
                         try {
@@ -603,25 +616,43 @@ class AtenaSync(
         }
     }
 
-    private fun methodFor(mode: SyncMode): SyncMethod? = when (mode) {
-        SyncMode.EMBEDDED -> {
-            val binding = embeddedBinding ?: return null
-            val runtime = embeddedRuntime ?: EmbeddedRuntime(
-                deviceId = config.deviceId,
-                binding = binding,
-                store = store,
-                weights = { TransportWeights() },
-                networkGate = gate,
-                onPeerActivity = { activity -> handlePeerActivity(activity) },
-                onReplicationEvent = { event ->
-                    if (event.pushed) {
-                        notifyChange(ActivationReason.APP_CHANGE)
-                    }
-                },
-                onPeerFound = { notifyChange(ActivationReason.PEER_DISCOVERED) }
-            ).also { embeddedRuntime = it }
-            runtime.start()
+    private fun ensureEmbeddedRuntime(): SyncMethod? {
+        val binding = embeddedBinding ?: return null
+        if (binding.token.isBlank()) return null
+        val runtime = embeddedRuntime ?: EmbeddedRuntime(
+            deviceId = config.deviceId,
+            binding = binding,
+            store = store,
+            weights = { TransportWeights() },
+            networkGate = gate,
+            onPeerActivity = { activity -> handlePeerActivity(activity) },
+            onReplicationEvent = { event ->
+                if (event.pushed) {
+                    notifyChange(ActivationReason.APP_CHANGE)
+                }
+            },
+            onPeerFound = { notifyChange(ActivationReason.PEER_DISCOVERED) }
+        ).also { embeddedRuntime = it }
+        return runtime.start()
+    }
+
+    private fun shouldPreStartEmbedded(): Boolean {
+        if (SyncMode.EMBEDDED !in config.enabledModes) return false
+        val binding = embeddedBinding ?: return false
+        if (binding.token.isBlank()) return false
+        return when (config.selectionPolicy) {
+            SelectionPolicy.MANUAL -> SyncMode.EMBEDDED in config.manualOrder
+            SelectionPolicy.AUTO -> {
+                val serviceConfigured = SyncMode.SERVICE in config.enabledModes &&
+                    config.serviceBaseUrl.isNotBlank() &&
+                    config.serviceToken.isNotBlank()
+                !serviceConfigured
+            }
         }
+    }
+
+    private fun methodFor(mode: SyncMode): SyncMethod? = when (mode) {
+        SyncMode.EMBEDDED -> ensureEmbeddedRuntime()
         SyncMode.SERVICE -> serviceMethod ?: if (
             config.serviceBaseUrl.isNotBlank() && config.serviceToken.isNotBlank()
         ) {
