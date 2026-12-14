@@ -83,6 +83,7 @@ class AppReplication(
         var blockedDetail: String = ""
         var hadBlockedPeer = false
         var hadLocalPeer = false
+        var interrupted = false
         for (peer in peers.peers()) {
             // Policy is evaluated per peer and again before any internet
             // transfer. A local LAN/AP lane never spends mobile data, so it
@@ -130,12 +131,20 @@ class AppReplication(
                 convergence.converge(
                     remoteList = remoteList,
                     pull = { appId, atenaId ->
-                        if (transport.usesInternet && networkGate?.allowed() == false) null
-                        else transport.pull(peer, appId, atenaId)
+                        if (transport.usesInternet && networkGate?.allowed() == false) {
+                            interrupted = true
+                            null
+                        } else {
+                            transport.pull(peer, appId, atenaId)
+                        }
                     },
                     push = { snapshot ->
-                        if (transport.usesInternet && networkGate?.allowed() == false) false
-                        else transport.push(peer, snapshot)
+                        if (transport.usesInternet && networkGate?.allowed() == false) {
+                            interrupted = true
+                            false
+                        } else {
+                            transport.push(peer, snapshot)
+                        }
                     },
                     onActivity = { moved ->
                         activity?.invoke(
@@ -154,7 +163,10 @@ class AppReplication(
                 log.debug("app replication with {} failed: {}", peer.deviceName, it.message)
             }.getOrDefault(0)
         }
-        reachedInLastRound = reached
+        // A transfer interrupted by a network-policy change (e.g. Wi-Fi → mobile
+        // mid-round) must not count as a reached destination: the durable
+        // outbox stays pending until a later round really delivers it.
+        reachedInLastRound = reached && !interrupted
         if (changed > 0) log.debug("app replication converged {} streams", changed)
         if (hadBlockedPeer && !hadLocalPeer) {
             throw NetworkBlockedException(

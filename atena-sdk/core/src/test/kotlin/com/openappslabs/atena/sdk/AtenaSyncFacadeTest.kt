@@ -252,17 +252,56 @@ class AtenaSyncFacadeTest {
     }
 
     @Test
-    fun cellularNetworkBlocksHubAndKeepsPendingChangeWaiting() = runBlocking {
+    fun cellularNetworkBlocksRemoteHubAndKeepsPendingChangeWaiting() = runBlocking {
+        val tmp = tempDir("facade-cellular")
+        val journal = DeliveryJournal(tmp.resolve("journal.json"))
+        val sync = AtenaSync(
+            config = AtenaSyncConfig(
+                appId = "com.openappslabs.jotter",
+                deviceId = "dev-a",
+                enabledModes = setOf(SyncMode.HUB),
+                hubBaseUrl = "http://203.0.113.10:443",
+                hubToken = "remote-token",
+                networkPolicy = NetworkPolicy.WIFI_ONLY,
+                runtime = fastRuntime()
+            ),
+            baseStore = store(tmp.resolve("store")),
+            networkFacts = NetworkFactsProvider { cellular },
+            journal = journal
+        )
+        try {
+            sync.start()
+            sync.publish(
+                atenaId = "notes",
+                contract = "application/json@1",
+                data = buildJsonObject { put("text", "offline") },
+                scheduleSync = false
+            )
+            val round = sync.syncNow()
+            assertFalse(round.executed)
+            assertEquals("mobile_data_disabled", round.waitingReason)
+            assertEquals(1, sync.pendingChanges)
+            assertEquals(OperationalState.WAITING, sync.state.value)
+            assertEquals("mobile_data_disabled", sync.status.value.lastError)
+        } finally {
+            sync.close()
+        }
+    }
+
+    @Test
+    fun localSyncServiceOnLoopbackWorksWhileMobileDataIsBlocked() = runBlocking {
         TestSyncServer().start().use { server ->
-            val tmp = tempDir("facade-cellular")
+            val tmp = tempDir("facade-local-service")
             val journal = DeliveryJournal(tmp.resolve("journal.json"))
             val sync = AtenaSync(
                 config = AtenaSyncConfig(
                     appId = "com.openappslabs.jotter",
                     deviceId = "dev-a",
-                    enabledModes = setOf(SyncMode.HUB),
-                    hubBaseUrl = server.baseUrl,
-                    hubToken = server.token,
+                    enabledModes = setOf(SyncMode.SERVICE, SyncMode.HUB),
+                    serviceBaseUrl = server.baseUrl,
+                    serviceToken = server.token,
+                    hubBaseUrl = "http://203.0.113.10:443",
+                    hubToken = "remote-token",
                     networkPolicy = NetworkPolicy.WIFI_ONLY,
                     runtime = fastRuntime()
                 ),
@@ -275,16 +314,18 @@ class AtenaSyncFacadeTest {
                 sync.publish(
                     atenaId = "notes",
                     contract = "application/json@1",
-                    data = buildJsonObject { put("text", "offline") },
+                    data = buildJsonObject { put("text", "local-sync") },
                     scheduleSync = false
                 )
                 val round = sync.syncNow()
-                assertFalse(round.executed)
-                assertEquals("mobile_data_disabled", round.waitingReason)
-                assertEquals(0, server.requests.get())
-                assertEquals(1, sync.pendingChanges)
-                assertEquals(OperationalState.WAITING, sync.state.value)
-                assertEquals("mobile_data_disabled", sync.status.value.lastError)
+                assertTrue(round.executed)
+                assertEquals(listOf(SyncMode.SERVICE), round.plan?.effectiveModes)
+                assertEquals(true, round.methods[SyncMode.SERVICE])
+                assertNull(round.waitingReason)
+                assertTrue(server.daemonRequests.get() > 0)
+                assertNotNull(server.store.read("com.openappslabs.jotter", "notes"))
+                assertEquals(0, sync.pendingChanges)
+                assertEquals(OperationalState.STANDBY, sync.state.value)
             } finally {
                 sync.close()
             }
@@ -302,7 +343,9 @@ class AtenaSyncFacadeTest {
                     appId = "com.openappslabs.jotter",
                     deviceId = "dev-a",
                     enabledModes = setOf(SyncMode.HUB),
-                    hubBaseUrl = server.baseUrl,
+                    // Remote endpoint: blocked under cellular-only policy so
+                    // the durable record stays pending.
+                    hubBaseUrl = "http://203.0.113.10:443",
                     hubToken = server.token,
                     networkPolicy = NetworkPolicy.WIFI_ONLY,
                     runtime = fastRuntime()
@@ -432,6 +475,72 @@ class AtenaSyncFacadeTest {
             scope.cancel()
         }
     }
+    @Test
+    fun embeddedP2pDeliversLocallyWhileMobileDataIsBlocked() = runBlocking {
+        val portA = freePort()
+        val portB = freePort()
+        val tmp = tempDir("facade-embedded-cellular")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+        fun binding(port: Int, manualPeers: List<Pair<String, Int>>) = EmbeddedBinding(
+            port = port,
+            token = "embedded-secret",
+            deviceName = "device-$port",
+            blobs = FileBlobStore(tmp.resolve("blobs-$port")),
+            manualPeers = manualPeers
+        )
+
+        val a = AtenaSync(
+            config = AtenaSyncConfig(
+                appId = "com.openappslabs.jotter",
+                deviceId = "dev-a",
+                enabledModes = setOf(SyncMode.EMBEDDED),
+                networkPolicy = NetworkPolicy.WIFI_ONLY,
+                runtime = fastRuntime()
+            ),
+            baseStore = store(tmp.resolve("a")),
+            networkFacts = NetworkFactsProvider { cellular },
+            embeddedBinding = binding(portA, emptyList()),
+            providedScope = scope
+        )
+        val appliedOnB = mutableListOf<String>()
+        val b = AtenaSync(
+            config = AtenaSyncConfig(
+                appId = "com.openappslabs.jotter",
+                deviceId = "dev-b",
+                enabledModes = setOf(SyncMode.EMBEDDED),
+                networkPolicy = NetworkPolicy.WIFI_ONLY,
+                runtime = fastRuntime()
+            ),
+            baseStore = store(tmp.resolve("b")),
+            networkFacts = NetworkFactsProvider { cellular },
+            embeddedBinding = binding(portB, listOf("127.0.0.1" to portA)),
+            providedScope = scope
+        )
+        b.registerStream(atenaId = "notes") { appliedOnB += it.data.toString() }
+        try {
+            a.start()
+            a.publish(
+                atenaId = "notes",
+                contract = "application/json@1",
+                data = buildJsonObject { put("text", "local-cellular") },
+                scheduleSync = false
+            )
+            assertTrue(a.syncNow().executed)
+
+            b.start()
+            val round = b.syncNow()
+            assertTrue(round.executed)
+            assertEquals(true, round.methods[SyncMode.EMBEDDED])
+            assertTrue(round.applied >= 1)
+            assertTrue(appliedOnB.any { "local-cellular" in it })
+        } finally {
+            a.close()
+            b.close()
+            scope.cancel()
+        }
+    }
+
     @Test
     fun serviceOnlyModeNeverTouchesHub() = runBlocking {
         TestSyncServer().start().use { server ->

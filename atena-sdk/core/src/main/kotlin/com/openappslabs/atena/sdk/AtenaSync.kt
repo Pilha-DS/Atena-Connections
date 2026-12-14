@@ -20,6 +20,7 @@ import com.openappslabs.atena.sdk.model.AppStreamDto
 import com.openappslabs.atena.sdk.model.AppStreamPushRequest
 import com.openappslabs.atena.sdk.model.AppStreamSummaryDto
 import com.openappslabs.atena.sdk.network.NetworkBlockedException
+import com.openappslabs.atena.sdk.network.NetworkEndpoints
 import com.openappslabs.atena.sdk.network.NetworkGate
 import com.openappslabs.atena.sdk.network.NetworkPolicy
 import com.openappslabs.atena.sdk.peer.AppStreamActivity
@@ -320,12 +321,16 @@ class AtenaSync(
         }
         if (!decision.allowed) {
             // Policy blocks internet routes, not local work. Embedded LAN/AP
-            // lanes and the loopback service stay allowed; Hub and any
-            // non-local service endpoint are excluded in buildPlan().
+            // lanes, loopback and private LAN endpoints (local Sync service or
+            // a local Hub) stay allowed; only remote destinations wait.
+            val remoteHub = SyncMode.HUB in config.enabledModes &&
+                config.hubBaseUrl.isNotBlank() &&
+                !isLocalEndpoint(config.hubBaseUrl)
+            val remoteService = SyncMode.SERVICE in config.enabledModes &&
+                config.serviceBaseUrl.isNotBlank() &&
+                !isLocalEndpoint(config.serviceBaseUrl)
             pendingRecords().forEach { rec ->
-                if (config.enabledModes.any { it == SyncMode.HUB } ||
-                    (SyncMode.SERVICE in config.enabledModes && !isLocalEndpoint(config.serviceBaseUrl))
-                ) {
+                if (remoteHub || remoteService) {
                     runCatching { journal?.markWaiting(rec.id, decision.reason ?: "network_blocked") }
                 }
             }
@@ -367,7 +372,11 @@ class AtenaSync(
                         (SyncMode.SERVICE in enabled &&
                             config.serviceBaseUrl.isNotBlank() &&
                             config.serviceToken.isNotBlank() &&
-                            isLocalEndpoint(config.serviceBaseUrl))
+                            isLocalEndpoint(config.serviceBaseUrl)) ||
+                        (SyncMode.HUB in enabled &&
+                            config.hubBaseUrl.isNotBlank() &&
+                            config.hubToken.isNotBlank() &&
+                            isLocalEndpoint(config.hubBaseUrl))
                 waitingReason = if (!decision.allowed && !hasLocalConfigured) {
                     decision.reason ?: plan.reason
                 } else {
@@ -531,20 +540,24 @@ class AtenaSync(
         val now = clock()
         val enabled = config.enabledModes
         val decision = gate.check()
-        val networkAllowed = decision.allowed
-        val serviceLocal = isLocalEndpoint(config.serviceBaseUrl)
         val candidates = mutableListOf<SyncMethodCandidate>()
 
         // SERVICE: probe the daemon health (its local availability), not the
-        // health of remote hub hops it may perform on our behalf. Loopback is
-        // local traffic and is allowed even when the default route is mobile.
+        // health of remote hub hops it may perform on our behalf. Loopback and
+        // LAN/AP endpoints are local traffic and stay allowed even when the
+        // default route is mobile; remote endpoints still obey the policy.
         val serviceConfigured = SyncMode.SERVICE in enabled &&
             config.serviceBaseUrl.isNotBlank() && config.serviceToken.isNotBlank()
+        val serviceDecision = if (serviceConfigured) {
+            gate.checkEndpoint(config.serviceBaseUrl)
+        } else {
+            null
+        }
         var serviceAvailable = false
         var serviceReason: String? = "not_configured"
         if (serviceConfigured) {
-            if (!serviceLocal && !networkAllowed) {
-                serviceReason = decision.reason ?: "network_blocked"
+            if (serviceDecision?.allowed == false) {
+                serviceReason = serviceDecision.reason ?: "network_blocked"
             } else {
                 // Probe at most once per TTL. After a failed converge we keep
                 // the probe result cached until the TTL expires, so the same
@@ -588,16 +601,18 @@ class AtenaSync(
 
         val hubConfigured = SyncMode.HUB in enabled && config.hubBaseUrl.isNotBlank()
         val hubAuthorized = hubConfigured && config.hubToken.isNotBlank()
+        val hubDecision = if (hubConfigured) gate.checkEndpoint(config.hubBaseUrl) else null
+        val hubNetworkAllowed = hubDecision?.allowed == true
         candidates += SyncMethodCandidate(
             mode = SyncMode.HUB,
             configured = hubConfigured,
             authorized = hubAuthorized,
-            available = hubConfigured && hubAuthorized && networkAllowed,
-            healthy = hubConfigured && hubAuthorized && networkAllowed,
+            available = hubConfigured && hubAuthorized && hubNetworkAllowed,
+            healthy = hubConfigured && hubAuthorized && hubNetworkAllowed,
             reason = when {
                 !hubConfigured -> "not_configured"
                 !hubAuthorized -> "not_authorized"
-                !networkAllowed -> decision.reason ?: "network_blocked"
+                !hubNetworkAllowed -> hubDecision?.reason ?: decision.reason ?: "network_blocked"
                 else -> null
             }
         )
@@ -719,15 +734,7 @@ class AtenaSync(
         hubMethod = null
     }
 
-    private fun isLocalEndpoint(url: String): Boolean {
-        val host = url.trim()
-            .removePrefix("http://")
-            .removePrefix("https://")
-            .substringBefore('/')
-            .let { if (it.startsWith("[")) it.substringAfter('[').substringBefore(']') else it.substringBefore(':') }
-            .lowercase()
-        return host == "localhost" || host == "127.0.0.1" || host == "::1"
-    }
+    private fun isLocalEndpoint(url: String): Boolean = NetworkEndpoints.isLocallyReachable(url)
 
     private fun key(summary: AppStreamSummaryDto): String = "${summary.appId}/${summary.atenaId}"
 

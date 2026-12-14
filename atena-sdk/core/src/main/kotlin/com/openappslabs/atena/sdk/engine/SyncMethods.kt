@@ -107,15 +107,10 @@ class RemoteSyncMethod(
     override suspend fun converge(): Int {
         val url = baseUrl().trim()
         if (url.isEmpty()) return 0
-        networkGate?.let { gate ->
-            val decision = gate.check()
-            if (!decision.allowed) {
-                throw NetworkBlockedException(
-                    decision.reason ?: "network_blocked",
-                    decision.detail.ifEmpty { decision.reason ?: "network blocked" }
-                )
-            }
-        }
+        // Endpoint-aware gate: loopback (the local Atena Sync daemon) and
+        // LAN/AP endpoints stay reachable when the default route is cellular;
+        // remote endpoints still obey the network policy.
+        ensureEndpointAllowed(url, networkGate)
         // `null` means the endpoint could not be reached or answered with an
         // auth/server error. Propagating it lets the engine record a real
         // failure instead of pretending the round succeeded with zero changes.
@@ -125,33 +120,27 @@ class RemoteSyncMethod(
         val changes = convergence.converge(
             remoteList = remote,
             pull = { appId, atenaId ->
-                networkGate?.let { gate ->
-                    val decision = gate.check()
-                    if (!decision.allowed) {
-                        throw NetworkBlockedException(
-                            decision.reason ?: "network_blocked",
-                            decision.detail.ifEmpty { decision.reason ?: "network blocked" }
-                        )
-                    }
-                }
+                ensureEndpointAllowed(url, networkGate)
                 client.pull(url, token(), appId, atenaId)
             },
             push = { snapshot ->
-                networkGate?.let { gate ->
-                    val decision = gate.check()
-                    if (!decision.allowed) {
-                        throw NetworkBlockedException(
-                            decision.reason ?: "network_blocked",
-                            decision.detail.ifEmpty { decision.reason ?: "network blocked" }
-                        )
-                    }
-                }
+                ensureEndpointAllowed(url, networkGate)
                 client.push(url, token(), snapshot)
             },
             onFailure = { firstFailure = firstFailure ?: it }
         )
         firstFailure?.let { throw SyncCommunicationException(it) }
         return changes
+    }
+
+    private fun ensureEndpointAllowed(url: String, gate: NetworkGate?) {
+        val decision = gate?.checkEndpoint(url) ?: return
+        if (!decision.allowed) {
+            throw NetworkBlockedException(
+                decision.reason ?: "network_blocked",
+                decision.detail.ifEmpty { decision.reason ?: "network blocked" }
+            )
+        }
     }
 
     override fun close() {

@@ -143,12 +143,42 @@ class AppReplicationTest {
         )
         val changed = replication.converge()
         assertEquals(0, changed)
-        assertTrue(replication.reachedInLastRound)
+        assertFalse(
+            replication.reachedInLastRound,
+            "an interrupted round must not count as a reached destination"
+        )
         assertFalse(gate.allowed())
         assertTrue(
             local.read(appId, atenaId)?.data.toString().contains("local-old"),
             "blocked pull must not apply"
         )
+    }
+
+    @Test
+    fun localLanAndApP2pLanesAreAllowedWhileCellularIsBlocked() = runBlocking {
+        val local = localStoreWithSnapshot("shared")
+        val remoteLan = store("replication-lan-cellular")
+        val remoteAp = store("replication-ap-cellular")
+        val lan = MemoryTransport("p2p_lan", remoteLan) { it.host == "192.168.0.10" }
+        val ap = MemoryTransport("lan", remoteAp) { it.host == "10.42.0.7" }
+        val cellular = NetworkFacts(interfaceName = "rmnet0", cellular = true, metered = true)
+        val gate = NetworkGate(facts = NetworkFactsProvider { cellular })
+        val peers = listOf(peer("192.168.0.10", 18766), peer("10.42.0.7", 18766))
+
+        val replication = AppReplication(
+            peers = PeerSource { peers },
+            store = local,
+            transports = listOf(lan, ap),
+            networkGate = gate
+        )
+
+        val changed = replication.converge()
+        assertEquals(2, changed)
+        assertTrue(replication.reachedInLastRound)
+        assertFalse(gate.allowed(), "internet route stays blocked by the cellular policy")
+        assertNotNull(remoteLan.read(appId, atenaId))
+        assertNotNull(remoteAp.read(appId, atenaId))
+        Unit
     }
 
     @Test

@@ -53,7 +53,7 @@ class HubRendezvousClient(
     private val networkGate: NetworkGate? = null
 ) {
 
-    private fun allowed(): Boolean = networkGate?.allowed() ?: true
+    private fun allowed(): Boolean = networkGate?.allowsEndpoint(baseUrl) ?: true
 
     private val root: String get() = baseUrl.trimEnd('/')
 

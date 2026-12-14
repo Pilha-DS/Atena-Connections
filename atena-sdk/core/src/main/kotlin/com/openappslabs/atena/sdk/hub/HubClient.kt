@@ -47,7 +47,7 @@ class HubClient(
 
     private val baseUrl = baseUrl.trimEnd('/')
 
-    private fun allowed(): Boolean = networkGate?.allowed() ?: true
+    private fun allowed(): Boolean = networkGate?.allowsEndpoint(baseUrl) ?: true
 
     private val json = Json {
         ignoreUnknownKeys = true

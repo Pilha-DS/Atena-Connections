@@ -8,8 +8,10 @@ package com.openappslabs.atena.sdk
 
 import com.openappslabs.atena.sdk.client.AppStreamClient
 import com.openappslabs.atena.sdk.hub.HubClient
+import com.openappslabs.atena.sdk.network.NetworkEndpoints
 import com.openappslabs.atena.sdk.network.NetworkGate
 import com.openappslabs.atena.sdk.network.NetworkPolicy
+import com.openappslabs.atena.sdk.network.NetworkScope
 import com.openappslabs.atena.sdk.selection.NetworkFacts
 import com.openappslabs.atena.sdk.selection.NetworkFactsProvider
 import kotlinx.coroutines.runBlocking
@@ -73,13 +75,31 @@ class NetworkPolicyTest {
     }
 
     @Test
-    fun blockedGatePreventsAppStreamClientFromReachingServer() = runBlocking {
+    fun loopbackServiceRemainsReachableWhileMobileDataIsBlocked() = runBlocking {
+        TestSyncServer().start().use { server ->
+            val blockedFacts = NetworkFactsProvider { cellular }
+            val gate = NetworkGate(facts = blockedFacts)
+            assertFalse(gate.allowed())
+            val client = AppStreamClient(networkGate = gate)
+            try {
+                assertTrue(client.ping(server.baseUrl, server.token))
+                assertNotNull(client.list(server.baseUrl, server.token))
+                assertTrue(server.requests.get() > 0)
+            } finally {
+                client.close()
+            }
+        }
+    }
+
+    @Test
+    fun remoteEndpointIsStillBlockedByPolicyAndLoopbackIsNot() = runBlocking {
         TestSyncServer().start().use { server ->
             val blockedFacts = NetworkFactsProvider { cellular }
             val client = AppStreamClient(networkGate = NetworkGate(facts = blockedFacts))
             try {
-                assertFalse(client.ping(server.baseUrl, server.token))
-                assertNull(client.list(server.baseUrl, server.token))
+                val remote = "http://203.0.113.10:18765"
+                assertFalse(client.ping(remote, server.token))
+                assertNull(client.list(remote, server.token))
                 assertEquals(0, server.requests.get())
             } finally {
                 client.close()
@@ -88,18 +108,55 @@ class NetworkPolicyTest {
     }
 
     @Test
-    fun blockedGatePreventsHubClientPreferenceCalls() = runBlocking {
+    fun blockedGatePreventsHubClientFromCallingRemoteHub() = runBlocking {
         TestSyncServer().start().use { server ->
             val blockedFacts = NetworkFactsProvider { cellular }
-            val hub = HubClient(server.baseUrl, networkGate = NetworkGate(facts = blockedFacts))
+            val hub = HubClient("http://203.0.113.10", networkGate = NetworkGate(facts = blockedFacts))
             try {
-                // No request should leave the device while the policy blocks it.
+                // Remote hub: no request should leave the device.
                 assertFalse(hub.ping(server.token))
                 assertEquals(0, server.requests.get())
             } finally {
                 hub.close()
             }
         }
+    }
+
+    @Test
+    fun endpointClassificationSeparatesLoopbackLanApAndInternet() {
+        assertEquals(NetworkScope.LOOPBACK, NetworkEndpoints.scopeOf("http://localhost:18765"))
+        assertEquals(NetworkScope.LOOPBACK, NetworkEndpoints.scopeOf("http://127.0.0.1:18765/v1/apps"))
+        assertEquals(NetworkScope.LOOPBACK, NetworkEndpoints.scopeOf("http://[::1]:18765"))
+        assertEquals(NetworkScope.LOOPBACK, NetworkEndpoints.scopeOf("https://127.1.2.3"))
+
+        assertEquals(NetworkScope.LOCAL, NetworkEndpoints.scopeOf("http://192.168.0.10:18765"))
+        assertEquals(NetworkScope.LOCAL, NetworkEndpoints.scopeOf("http://10.42.0.1:18765"))
+        assertEquals(NetworkScope.LOCAL, NetworkEndpoints.scopeOf("http://172.16.5.4:18765"))
+        assertEquals(NetworkScope.LOCAL, NetworkEndpoints.scopeOf("http://169.254.10.2:18765"))
+        assertEquals(NetworkScope.LOCAL, NetworkEndpoints.scopeOf("http://[fe80::1]:18765"))
+        assertEquals(NetworkScope.LOCAL, NetworkEndpoints.scopeOf("http://[fd00::1]:18765"))
+        assertEquals(NetworkScope.LOCAL, NetworkEndpoints.scopeOf("http://device.local:18765"))
+
+        assertEquals(NetworkScope.REMOTE, NetworkEndpoints.scopeOf("https://hub.atena.example"))
+        assertEquals(NetworkScope.REMOTE, NetworkEndpoints.scopeOf("https://203.0.113.10"))
+        assertEquals(NetworkScope.REMOTE, NetworkEndpoints.scopeOf("http://8.8.8.8"))
+        assertEquals(NetworkScope.REMOTE, NetworkEndpoints.scopeOf("http://172.32.0.1"))
+        assertEquals(NetworkScope.REMOTE, NetworkEndpoints.scopeOf("https://fd.example.com"))
+        assertEquals(NetworkScope.REMOTE, NetworkEndpoints.scopeOf("https://fcbarcelona.com"))
+    }
+
+    @Test
+    fun localAndLoopbackEndpointsAllowedButRemoteStillUsesPolicy() {
+        val cellularGate = NetworkGate(facts = NetworkFactsProvider { cellular })
+        assertTrue(cellularGate.allowsEndpoint("http://127.0.0.1:18765"))
+        assertTrue(cellularGate.allowsEndpoint("http://localhost:18765"))
+        assertTrue(cellularGate.allowsEndpoint("http://192.168.1.20:18765"))
+        assertTrue(cellularGate.allowsEndpoint("http://10.42.0.5:18765"))
+        assertFalse(cellularGate.allowsEndpoint("https://hub.example.com"))
+        assertEquals(
+            "mobile_data_disabled",
+            cellularGate.checkEndpoint("https://203.0.113.10").reason
+        )
     }
 
     @Test
