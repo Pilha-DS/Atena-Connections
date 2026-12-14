@@ -98,7 +98,14 @@ last‑write‑wins por `lastUpdated` e tombstones. O SDK não interpreta o `dat
 - Duas rodadas seguidas com os mesmos dados não mudam nada na segunda.
 
 Por isso Embedded + Sync + Hub podem ficar ligados ao mesmo tempo sem o
-vaivém de updates.
+vaivém de updates. A fachada `AtenaSync` ainda evita trabalho redundante: em
+`AUTO`, quando o `SERVICE` está disponível, só ele roda; `EMBEDDED` e `HUB`
+direto entram como fallback. Em `MANUAL`, valem os métodos permitidos na ordem
+configurada. O ciclo é orientado a eventos (mudança local, peer, rede, pedido
+manual) com debounce, estados `STOPPED`/`STANDBY`/`ACTIVE`/`WAITING` e backoff —
+sem loop de polling de alta frequência. Um round embedded sem nenhum peer
+alcançado não confirma a outbox durável; a mudança continua `ACCEPTED` até um
+destino real confirmar.
 
 ---
 
@@ -109,7 +116,11 @@ vaivém de updates.
 | Tamanho de um snapshot | 8 MiB | `FileStreamStore(root, maxSnapshotBytes)` |
 | Tamanho de um arquivo (blob) | 256 MiB | `PeerRoutes(..., maxBlobBytes)` |
 | Orçamento de blobs em disco | 500 MiB | `FileBlobStore(root, maxTotalBytes)` |
-| Intervalo entre rodadas | 30 s | `AtenaSyncEngine(..., intervalMs)` |
+| Debounce de eventos | 250 ms | `RuntimeConfig.requestDebounceMs` |
+| Retorno a `STANDBY` | 1,5 s | `RuntimeConfig.idleReturnMs` |
+| Reconciliação leve | 60 s em `STANDBY` (0 desliga) | `RuntimeConfig.reconcileIntervalMs` |
+| Backoff de espera/falha | 5 s → 120 s | `RuntimeConfig.backoffBaseMs`/`backoffCapMs` |
+| Fila durável | `delivery.json` no diretório do app | `DeliveryJournal(path)` |
 
 Para arquivos grandes (áudio, imagem), o correto é um blob referenciado pelo
 snapshot, não inflar o JSON.

@@ -119,7 +119,13 @@ Cada app tem um seletor de métodos (três interruptores independentes:
 
 O app valida o servidor antes de salvar (`/api/v1/auth/mode` ou `/api/v1/ping`)
 e sincroniza na hora. Depois, cada rodada de sync é uma listagem
-(`GET /api/v1/apps`) seguida de pull/push apenas do que mudou.
+(`GET /api/v1/apps`) seguida de pull/push apenas do que mudou. O acesso ao Hub
+passa pela fachada `AtenaSync` (modo `HUB` direto ou via `SERVICE`) e herda a
+política de rede Wi‑Fi/LAN por padrão: em celular ou rede medida a chamada é
+bloqueada antes de sair do aparelho, a menos que o usuário/desenvolvedor habilite
+`allowMobileData`/`allowMetered` explicitamente. No `AUTO`, o `SERVICE` tem
+preferência e o Hub direto só roda quando o serviço não está disponível; os apps
+não guardam URL nem token do hub quando usam o daemon.
 
 ### O que cada app envia
 
@@ -161,7 +167,11 @@ replicas chegam ao mesmo vencedor sem combinar nada.
 - **Porta incomum no host** (`ATENA_HOST_PORT=8090`, por exemplo) evita
   conflito com outros serviços.
 - **Não use o Hub como único caminho.** Deixe o Embedded ou o Sync ligado para
-  continuar funcionando quando o servidor cair.
+  continuar funcionando quando o servidor cair (em `AUTO`, o sync local prefere
+  o serviço e usa o Hub direto como fallback).
+- **Só habilite dados móveis para o Hub quando fizer sentido.** O padrão do SDK
+  bloqueia celular/rede medida; em `AUTO` com Sync local, o serviço continua
+  alcançável por loopback mesmo com a rota padrão em dados móveis.
 - **Acompanhe `/admin`.** Últimas sincronizações, tamanho por stream e tokens
   revogados aparecem lá.
 

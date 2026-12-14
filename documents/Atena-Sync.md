@@ -85,8 +85,16 @@ Variáveis de ambiente do daemon (todas opcionais):
 | `ATENA_SYNC_HUB_URL` | vazio | Fallback opcional para o Hub |
 | `ATENA_SYNC_HUB_TOKEN` | vazio | Token do Hub |
 | `ATENA_SYNC_LEGACY_HUB` | `1` | `0` desliga a ponte legada para o Hub |
+| `ATENA_SYNC_ALLOW_MOBILE_DATA` | `0` | `1` permite rotas celulares; padrão bloqueia |
+| `ATENA_SYNC_ALLOW_METERED` | `0` | `1` permite rede marcada como medida pelo SO |
+| `ATENA_SYNC_ALLOW_UNKNOWN` | `0` | `1` permite VPN/rotas sem classificação confiável |
 | `ATENA_MAX_SNAPSHOT_KB` | `8192` | Teto de um snapshot de app |
 | `ATENA_MAX_BLOB_MB` | `256` | Teto de um arquivo |
+
+A política de rede padrão é Wi‑Fi/LAN apenas. Ela é aplicada pelo `NetworkGate`
+do SDK antes de cada requisição e novamente no meio de transferências; loopback
+do daemon e rotas LAN/AP são locais e não gastam dados móveis mesmo quando a
+rota padrão do aparelho é celular.
 
 > O token de pareamento é um segredo: ele autoriza leitura e escrita dos
 > streams. Gere um por pessoa/rede e troque se um aparelho se perder.
@@ -169,8 +177,10 @@ Android, o celular não envia. O celular é só-envio: não puxa o histórico do
 - **Token diferente por casa/rede** e troca imediata quando um aparelho sai.
 - **Combine com o Hub.** Sync na LAN (rápido e barato) + Hub como fallback
   remoto; a convergência cuida do resto.
-- **Não use junto com o Embedded no mesmo aparelho** sem necessidade: os dois
-  abrem descoberta e conexão. Se ligar os dois, espere custo de bateria maior.
+- **Não force Embedded junto com o Sync no mesmo aparelho.** Pela fachada
+  `AtenaSync` em `AUTO`, quando o serviço está disponível ele centraliza o fluxo
+  e `EMBEDDED`/`HUB` direto não rodam; em `MANUAL`, cada método ligado abre sua
+  própria descoberta e conexão e custa mais bateria.
 - **Acompanhe o status.** A tela do daemon mostra pares, latência e a última
   sincronização de cada stream.
 
@@ -206,6 +216,26 @@ O transporte deixou de ser "o primeiro que diz que pode". Cada peer recebe uma
 pontuação por método e vence o maior, com regras de estabilidade para não ficar
 trocando de lane a cada rodada.
 
+### Taxonomia (rede → modo)
+
+A UI e a API apresentam os transportes em dois níveis, para o usuário saber
+qual rede e qual modo estão em uso:
+
+- **LAN**: P2P próprio do Sync (`sync_p2p_lan`) e Cliente/Servidor (`lan`);
+- **AP**: P2P próprio do Sync (`sync_p2p_ap`), Cliente/Servidor · hospedar
+  (`ap_host`) e Cliente/Servidor · conectar (`ap_join`);
+- **Internet**: P2P (`p2p_remote`), Cliente/Servidor (não disponível) e HUB
+  Wi‑Fi / dados móveis (`hub_wifi`, `hub_cellular`);
+- **Wi‑Fi Direct**: P2P (`wifi_direct`, não implementado);
+- **Bluetooth**: P2P (`bluetooth`, não implementado).
+
+Os métodos P2P embarcados no SDK (`p2p_lan`, `p2p_ap_pc_host`,
+`p2p_ap_phone_host`) pertencem aos apps e não são expostos pelo catálogo nem
+pelo `methods[]` do Sync. Cada `TransportDto` de `GET /v1/transports` e
+`GET /v1/status` traz `medium`, `role`, `mediumLabel`, `roleLabel` e `label`;
+`GET /v1/transports` também retorna `methods[]` com a mesma hierarquia por
+lane.
+
 ### Tabela de pesos (padrão de fábrica)
 
 `base / ifWifi / ifCellular / ifFast / losesWifi`. Bônus `ifFast` só entra com
@@ -219,6 +249,9 @@ medição real dentro do TTL (120 s); sem medição, o método não ganha o bôn
 | `client_lan` | 0.5 | 0.2 | — | 0.4 | -0.1 |
 | `client_ap_pc_host` | 0.4 | 0.1 | -0.1 | 0.2 | -0.1 |
 | `client_ap_phone_host` | 0.6 | 0.2 | — | 0.4 | -0.1 |
+| `sync_p2p_lan` | 0.9 | 0.2 | — | 0.4 | -0.1 |
+| `sync_p2p_ap_pc_host` | 0.8 | 0.2 | — | 0.4 | -0.1 |
+| `sync_p2p_ap_phone_host` | 0.5 | 0.1 | -0.1 | 0.2 | -0.1 |
 | `p2p_remote` | 0.8 | 0.3 | **-0.5** | 0.4 | -0.1 |
 | `hub` | 0.7 | 0.3 | -0.4 | 0.4 | -0.1 |
 | `wifi_direct` | 0.3 | — | — | 0.3 | -0.1 |
@@ -255,6 +288,9 @@ existente.
 
 ### Dados móveis e transferências pesadas
 
+- A política padrão é Wi‑Fi/LAN apenas; celular, rede medida e VPN/desconhecida
+  são bloqueados salvo opt-in explícito (`ATENA_SYNC_ALLOW_*` ou
+  `NetworkPolicy`).
 - Hub por celular espera no mínimo **20 s** entre rodadas, só roda com
   pendência e agrupa o que chegou no intervalo.
 - `p2p_remote` é proibido quando o caminho usa dados móveis.

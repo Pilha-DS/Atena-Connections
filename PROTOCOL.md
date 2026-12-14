@@ -28,6 +28,27 @@ artefato.
 | Custo por app | descoberta/porta por app | compartilhado | compartilhado |
 | Funciona sem o app aberto | não | sim (autostart) | sim |
 
+### Camada de integração compartilhada (SDK)
+
+Os apps consomem a fachada única `AtenaSync` do `atena-sdk`: ela registra
+streams e callbacks, publica/remove snapshots e decide entre os métodos conforme
+a política (`AUTO` prioriza o `SERVICE` e suprime `EMBEDDED`/`HUB` redundantes;
+`MANUAL` segue a ordem configurada), a autorização e a política de rede.
+
+- **Rede:** Wi‑Fi/LAN por padrão; celular, rede medida e VPN/desconhecida são
+  bloqueados antes da requisição e revalidados durante transferências. Rotas
+  locais (loopback do daemon, LAN/AP) não gastam dados móveis.
+- **Eventos e estados:** mudanças locais, peers, rede e pedidos manuais são
+  debounced; estados padronizados `STOPPED`, `STANDBY`, `ACTIVE` e `WAITING`
+  (com backoff) substituem loops de polling. A disponibilidade leve é separada do
+  processamento pesado.
+- **Outbox durável:** cada escrita é persistida como `ACCEPTED` e só vira
+  `DELIVERED` após confirmação de um destino realmente alcançado; round embedded
+  sem peers não limpa a fila.
+- **Replicação por destino no daemon:** LAN e Hub têm estado de geração próprio
+  (`lan`, `hub`). Sucesso na LAN não apaga a pendência do Hub; o Hub roda quando
+  seu intervalo vence, mesmo com edições LAN frequentes.
+
 ### Regra antiloop (vale para os três)
 
 `updatedAt` é o **relógio de escrita do app**, nunca o do sync. Um pull copia o
@@ -358,7 +379,7 @@ e Sync, e nenhum dos dois é fonte de verdade — o app é.
 
 Quando o app também enxerga o daemon local, a escolha do caminho **não** é mais
 "o primeiro disponível": o SDK pontua os métodos (`p2p_lan`, `p2p_ap_*`,
-`client_*`, `p2p_remote`, `hub`) com a tabela de pesos e aplica histerese,
+`sync_p2p_lan`, `sync_p2p_ap_*`, `client_*`, `p2p_remote`, `hub`) com a tabela de pesos e aplica histerese,
 permanência mínima e cooldown. O resultado é o mesmo em qualquer app porque o
 cálculo vive em `atena-sdk` (`selection`); a tabela de pesos e o diagnóstico
 por peer estão em [Atena Sync](documents/Atena-Sync.md#seleção-de-transporte-por-peso).
