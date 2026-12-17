@@ -209,6 +209,28 @@ os dados locais do app. Faça backup do cofre com
 `./scripts/android-release.sh --backup`; a restauração em outra máquina é
 `--restore`. Detalhes em [`scripts/README.md`](scripts/README.md).
 
+## 📱 Emulador Android (teste dos apps)
+
+`scripts/android-emulator.sh` sobe um AVD API 36 (imagem `google_apis` x86_64,
+perfil Pixel 6) com KVM para testar os APKs sem aparelho físico. Precisa do
+Android SDK com `cmdline-tools` em `$ANDROID_HOME` (ou `~/Android/Sdk`) e KVM
+acessível.
+
+```bash
+./scripts/android-emulator.sh setup      # instala emulador + imagem e cria o AVD
+./scripts/android-emulator.sh start      # sobe o emulador e espera o boot
+./scripts/android-emulator.sh coloros on # pior caso (tipo ColorOS) persistente
+./scripts/android-emulator.sh install ~/Downloads/atena-apks/atena-notes-release.apk
+./scripts/android-emulator.sh stop       # desliga
+```
+
+O perfil `coloros` deixa o emulador no comportamento mais agressivo de
+ROMs ColorOS/OxygenOS (stand-by restrito, sem background, Doze rápido, freezer
+e force-stop com a tela apagada) e é reaplicado no `start`/`install` até
+`coloros off`. O AVD fica em `~/.android/avd/Atena_API_36.avd` e pode ser
+recriado pelo `setup`. Roteiro do zero, variáveis, troubleshooting e
+`uninstall` em [`scripts/README.md`](scripts/README.md).
+
 ## 🧭 Padrões de desenvolvimento
 
 As convenções vivem em [`.cursor/rules/`](.cursor/rules) — valem para qualquer

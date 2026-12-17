@@ -8,6 +8,7 @@ entre eles: só orquestram comandos que cada projeto já sabe rodar.
 | `install-kde-arch.sh` | instala tudo no Arch + KDE Plasma 6 (sync, apps, widgets, deps, hub) |
 | `cpu-guard.sh` | reserva dura de RAM para o essencial e 10% de CPU; o resto divide um pool |
 | `atena-host-guard.sh` | teto de memória dos containers Docker e swap zram maior (root) |
+| `android-emulator.sh` | emulador Android (AVD API 36) para testar os apps: sobe, instala APKs, liga o perfil "pior caso" (ColorOS) e desliga |
 | `android-release.sh` | builda APKs de release assinados com o cofre persistente |
 
 ## `install-kde-arch.sh`
@@ -206,6 +207,102 @@ que estoure esse ponto é freado em swap em vez de chegar ao pool inteiro. O
 
 Reiniciar o docker **para e sobe os containers de novo**; volumes e dados não
 são tocados, mas o serviço fica indisponível por alguns segundos.
+
+## `android-emulator.sh`
+
+Emulador Android para testar os apps do monorepo. Usa o SDK de
+`$ANDROID_HOME` (ou `~/Android/Sdk`), a imagem `android-36;google_apis;x86_64`
+(serve aos apps com `targetSdk` 35/36) e o perfil `pixel_6`. Precisa de KVM
+(`/dev/kvm`) e de `cmdline-tools`.
+
+Requisitos para usar do zero (máquina nova):
+
+| Requisito | Como conferir | Se faltar |
+| --- | --- | --- |
+| Android SDK em `~/Android/Sdk` ou `$ANDROID_HOME` | `ls "$ANDROID_HOME"` | instale o command-line tools do Android (o script exige `cmdline-tools/latest/bin/sdkmanager`) |
+| `platform-tools` (adb) | `command -v adb` | `sdkmanager "platform-tools"` |
+| `cmdline-tools` | `ls "$ANDROID_HOME/cmdline-tools/latest/bin"` | pacote do SDK; sem ele o script aborta com mensagem clara |
+| KVM acessível pelo usuário | `test -r /dev/kvm && test -w /dev/kvm` | grupo `kvm` (ou permissão do dispositivo) |
+
+Passo a passo para subir do zero e testar um app no pior cenário:
+
+```bash
+./scripts/android-emulator.sh setup               # baixa emulador + imagem e cria o AVD (uma vez)
+./scripts/android-emulator.sh start               # sobe o emulador e espera o boot
+./scripts/android-emulator.sh coloros on          # deixa no pior caso (tipo ColorOS)
+./scripts/android-emulator.sh install ~/Downloads/atena-apks/atena-notes-release.apk
+./scripts/android-emulator.sh coloros status      # confere o que ficou valendo
+./scripts/android-emulator.sh stop                # desliga (dados de teste preservados no AVD)
+```
+
+Comandos:
+
+```bash
+./scripts/android-emulator.sh setup        # instala emulador + imagem e cria o AVD
+./scripts/android-emulator.sh start        # sobe o emulador e espera boot_completed
+./scripts/android-emulator.sh status       # mostra AVD e `adb devices`
+./scripts/android-emulator.sh install ~/Downloads/atena-apks/atena-notes-release.apk
+./scripts/android-emulator.sh coloros on   # liga o perfil pior caso (tipo ColorOS)
+./scripts/android-emulator.sh coloros status
+./scripts/android-emulator.sh coloros off
+./scripts/android-emulator.sh stop         # desliga o emulador
+./scripts/android-emulator.sh uninstall    # remove AVD, emulador e imagem
+```
+
+| Variável | Padrão | Para quê |
+| --- | --- | --- |
+| `ANDROID_HOME` | `~/Android/Sdk` | pasta do Android SDK |
+| `ATENA_AVD` | `Atena_API_36` | nome do AVD criado/usado |
+| `ATENA_EMULATOR_HEADLESS` | `0` | `1` sobe sem janela |
+| `ATENA_APK_OUT` | `~/Downloads/atena-apks` | pasta de APKs citada na mensagem do `install` |
+| `ATENA_AVD_DEVICE` | `pixel_6` | perfil de aparelho do `avdmanager` |
+| `ATENA_SYSTEM_IMAGE` | `system-images;android-36;google_apis;x86_64` | imagem do AVD |
+| `ATENA_COLOROS_WATCHDOG` | `1` | `0` liga o perfil ColorOS sem o watchdog de tela |
+
+O AVD é ajustado para 4 GB de RAM, 6 GB de dados, GPU habilitada e teclado do
+host. O log do último boot fica em `~/.local/state/atena/emulator.log`.
+`uninstall` apaga os dados de teste do AVD; não mexe nos APKs nem no SDK fora
+dos pacotes do emulador. Para recriar o AVD sem mexer nos pacotes do SDK:
+apague `~/.android/avd/Atena_API_36.avd` e rode `setup` de novo.
+
+Onde olhar quando algo falha:
+
+| Sintoma | Onde ver |
+| --- | --- |
+| emulador não sobe / fecha sozinho | `~/.local/state/atena/emulator.log` |
+| boot demora (sem aceleração) | confira KVM (`emulator-check accel`) |
+| `install` diz "nenhum emulador rodando" | `./scripts/android-emulator.sh start` antes |
+| perfil não parece ativo | `./scripts/android-emulator.sh coloros status` |
+| watchdog não matou o app com a tela apagada | `~/.local/state/atena/coloros-watchdog.log` |
+| APKs para instalar | `~/Downloads/atena-apks/` (gerados por `android-release.sh`) |
+
+### Perfil `coloros` (pior caso)
+
+O perfil aproxima o emulador do comportamento mais agressivo de ROMs
+Oppo/OnePlus (ColorOS/OxygenOS), para os apps serem sempre testados no pior
+cenário. Ele vale para os pacotes do monorepo instalados
+(`com.openappslabs.*`, `dev.openappslabs.*` e `org.fossify.calendar*`):
+
+| Ajuste | O que simula |
+| --- | --- |
+| `always_finish_activities=1` | "Não manter atividades": a activity morre ao sair |
+| `RUN_ANY_IN_BACKGROUND`/`RUN_IN_BACKGROUND` ignorados | bloqueia subir o app/serviço em segundo plano (inclusive no boot) |
+| stand-by `restricted` + restrição `background_restricted` | jobs, alarmes e rede em segundo plano limitados |
+| remoção do allowlist de bateria | Doze/restrições sem exceção |
+| `max_phantom_processes=1`, `max_cached_processes=1`, freezer ligado | mata/congela processos em cache e árvores de processo extras |
+| `device_idle_constants` curtos | Doze entra segundos depois da tela apagar |
+| watchdog do host | com a tela apagada, `am force-stop` nos apps Atena em execução |
+
+O perfil fica gravado em `~/.local/state/atena/coloros-worst-case.enabled` e é
+reaplicado automaticamente no `start` e depois de cada `install`. `coloros off`
+desfaz tudo e para o watchdog; `coloros status` mostra os valores efetivos.
+O watchdog roda no host (log em `~/.local/state/atena/coloros-watchdog.log`) e
+sai sozinho quando o emulador desliga ou o perfil é desligado.
+
+Nota: o AOSP não tem as telas proprietárias do ColorOS (auto-start do OEM,
+freezer próprio). O emulador reproduz o efeito por restrições do Android; em
+alguns pacotes o sistema limita o stand-by a `working_set` (20), mas as demais
+restrições e o watchdog continuam valendo.
 
 ## `android-release.sh`
 
