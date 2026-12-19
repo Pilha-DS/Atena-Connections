@@ -22,3 +22,6 @@
 [submodule "atena-keyboard"]
 	path = atena-keyboard
 	url = git@github.com:Pilha-DS/atena-keyboard.git
+[submodule "atena-archive"]
+	path = atena-archive
+	url = git@github.com:Pilha-DS/atena-archive.git
