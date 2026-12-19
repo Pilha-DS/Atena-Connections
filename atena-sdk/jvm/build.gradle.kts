@@ -16,8 +16,24 @@ kotlin {
     }
 }
 
+val atenaCoreDir = rootProject.projectDir.parentFile.resolve("atena-core")
+val rustLibrary = atenaCoreDir.resolve("target/release/libatena_core.so")
+
+val cargoBuildRustCore by tasks.registering(Exec::class) {
+    workingDir(atenaCoreDir)
+    commandLine("cargo", "build", "--release", "-p", "atena-core")
+}
+
+tasks.processResources {
+    dependsOn(cargoBuildRustCore)
+    from(rustLibrary) {
+        into("linux-x86-64")
+    }
+}
+
 dependencies {
     api(project(":core"))
+    api("net.java.dev.jna:jna:5.17.0")
     implementation("org.jmdns:jmdns:3.5.12")
     implementation("org.slf4j:slf4j-api:1.7.36")
 }

@@ -348,29 +348,8 @@ data class RotationCommit(
 
 /** Result of validating a stream payload before storing it. */
 object EnvelopeValidator {
-    private val requiredEnvelopeFields = setOf(
-        "format", "version", "suite", "contextId", "keyId", "generation", "nonce", "header", "ciphertext", "signature"
-    )
-
-    fun isV2(data: JsonElement?): Boolean {
-        val obj: JsonObject = (data as? JsonObject) ?: return false
-        if (!requiredEnvelopeFields.all { it in obj }) return false
-        fun str(key: String): String? = (obj[key] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content
-        fun num(key: String): Long? = (obj[key] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull()
-        if (str("format") != SecurityPolicy.ENVELOPE_FORMAT) return false
-        if ((num("version") ?: 0L) < SecurityPolicy.ENVELOPE_VERSION) return false
-        if (str("suite") != SecurityPolicy.SUITE) return false
-        if (str("contextId").isNullOrBlank() || str("keyId").isNullOrBlank()) return false
-        if ((num("generation") ?: 0L) < 1L) return false
-        val nonce = str("nonce") ?: return false
-        val cipher = str("ciphertext") ?: return false
-        val sig = str("signature") ?: return false
-        val header = obj["header"] as? JsonObject ?: return false
-        if (header.isEmpty()) return false
-        return runCatching {
-            Encoding.unb64(nonce).size == 12 && Encoding.unb64(cipher).isNotEmpty() && Encoding.unb64(sig).size == 64
-        }.getOrDefault(false)
-    }
+    fun isV2(data: JsonElement?): Boolean =
+        RustSecurity.envelopeIsV2(data?.let { SecurityJson.encodeToString(JsonElement.serializer(), it) })
 
     /**
      * Rejects downgrades once a stream is SECURE and requires a structurally
@@ -382,20 +361,13 @@ object EnvelopeValidator {
         incomingProfile: SecurityProfile,
         incomingVersion: Int,
         data: JsonElement?
-    ): String? {
-        if (existingProfile == SecurityProfile.SECURE) {
-            if (incomingProfile != SecurityProfile.SECURE) return "security downgrade rejected"
-            if (incomingVersion < SecurityPolicy.ENVELOPE_VERSION) return "security downgrade rejected"
-            if (!isV2(data)) return "security downgrade rejected"
-        } else if (incomingProfile == SecurityProfile.SECURE) {
-            if (incomingVersion < SecurityPolicy.ENVELOPE_VERSION || !isV2(data)) return "invalid secure envelope"
-        }
-        if (incomingProfile == SecurityProfile.LEGACY && existingProfile == SecurityProfile.MIGRATING) {
-            // MIGRATING accepts legacy reads, but a new write must not drop the profile silently.
-            if (incomingVersion > 0) return "security downgrade rejected"
-        }
-        return null
-    }
+    ): String? = RustSecurity.validateIncomingEnvelope(
+        existingProfile.name,
+        existingVersion,
+        incomingProfile.name,
+        incomingVersion,
+        data?.let { SecurityJson.encodeToString(JsonElement.serializer(), it) }
+    )
 }
 
 fun JsonObject.stringOrNull(key: String): String? =

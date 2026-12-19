@@ -8,27 +8,7 @@ package com.openappslabs.atena.security
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import org.bouncycastle.crypto.AsymmetricCipherKeyPair
-import org.bouncycastle.crypto.digests.SHA256Digest
-import org.bouncycastle.crypto.generators.Argon2BytesGenerator
-import org.bouncycastle.crypto.generators.HKDFBytesGenerator
-import org.bouncycastle.crypto.hpke.HPKE
-import org.bouncycastle.crypto.params.Argon2Parameters
-import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters
-import org.bouncycastle.crypto.params.Ed25519PublicKeyParameters
-import org.bouncycastle.crypto.params.HKDFParameters
-import org.bouncycastle.crypto.params.KeyParameter
-import org.bouncycastle.crypto.params.AEADParameters
-import org.bouncycastle.crypto.params.X25519PrivateKeyParameters
-import org.bouncycastle.crypto.params.X25519PublicKeyParameters
-import org.bouncycastle.crypto.signers.Ed25519Signer
-import org.bouncycastle.crypto.engines.AESEngine
-import org.bouncycastle.crypto.modes.GCMBlockCipher
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
@@ -98,16 +78,10 @@ object Encoding {
 object CanonicalJson {
     private val compact = Json { encodeDefaults = true }
 
-    fun encodeText(element: JsonElement): String = compact.encodeToString(JsonElement.serializer(), sort(element))
+    fun encodeText(element: JsonElement): String =
+        RustSecurity.canonicalJson(compact.encodeToString(JsonElement.serializer(), element))
 
     fun encode(element: JsonElement): ByteArray = encodeText(element).toByteArray(Charsets.UTF_8)
-
-    private fun sort(element: JsonElement): JsonElement = when (element) {
-        is JsonObject -> JsonObject(element.entries.sortedBy { it.key }.associate { it.key to sort(it.value) })
-        is JsonArray -> JsonArray(element.map(::sort))
-        is JsonNull -> element
-        is JsonPrimitive -> element
-    }
 }
 
 /** Ed25519 signing key pair. The private seed never leaves this module's vault/storage path. */
@@ -117,25 +91,19 @@ class Ed25519KeyPair private constructor(
 ) {
     val publicKey: Ed25519PublicKey get() = Ed25519PublicKey(publicBytes.copyOf())
 
-    fun sign(message: ByteArray): ByteArray {
-        val signer = Ed25519Signer()
-        signer.init(true, Ed25519PrivateKeyParameters(seed, 0))
-        signer.update(message, 0, message.size)
-        return signer.generateSignature()
-    }
+    fun sign(message: ByteArray): ByteArray = RustSecurity.ed25519Sign(seed, message)
 
     internal fun seedForStorage(): ByteArray = seed.copyOf()
 
     companion object {
         fun generate(): Ed25519KeyPair {
-            val privateKey = Ed25519PrivateKeyParameters(SecureRandom())
-            return Ed25519KeyPair(privateKey.encoded, privateKey.generatePublicKey().encoded)
+            val seed = RustSecurity.ed25519Generate()
+            return Ed25519KeyPair(seed, RustSecurity.ed25519PublicKey(seed))
         }
 
         fun fromSeed(seed: ByteArray): Ed25519KeyPair {
             if (seed.size != 32) throw AtenaSecurityException("invalid ed25519 seed")
-            val priv = Ed25519PrivateKeyParameters(seed, 0)
-            return Ed25519KeyPair(seed.copyOf(), priv.generatePublicKey().encoded)
+            return Ed25519KeyPair(seed.copyOf(), RustSecurity.ed25519PublicKey(seed))
         }
     }
 }
@@ -145,14 +113,8 @@ class Ed25519PublicKey(private val raw: ByteArray) {
 
     fun encoded(): String = Encoding.b64(raw)
 
-    fun verify(message: ByteArray, signature: ByteArray): Boolean = try {
-        val verifier = Ed25519Signer()
-        verifier.init(false, Ed25519PublicKeyParameters(raw, 0))
-        verifier.update(message, 0, message.size)
-        verifier.verifySignature(signature)
-    } catch (_: Exception) {
-        false
-    }
+    fun verify(message: ByteArray, signature: ByteArray): Boolean =
+        RustSecurity.ed25519Verify(raw, message, signature)
 
     companion object {
         fun fromEncoded(value: String): Ed25519PublicKey = Ed25519PublicKey(Encoding.unb64(value))
@@ -169,21 +131,17 @@ class X25519KeyPair private constructor(
 
     internal fun privateForStorage(): ByteArray = privateBytes.copyOf()
 
-    internal fun privateParams(): X25519PrivateKeyParameters = X25519PrivateKeyParameters(privateBytes, 0)
-
-    internal fun toBcKeyPair(): AsymmetricCipherKeyPair =
-        AsymmetricCipherKeyPair(X25519PublicKeyParameters(publicBytes, 0), privateParams())
+    internal fun privateBytes(): ByteArray = privateBytes
 
     companion object {
         fun generate(): X25519KeyPair {
-            val priv = X25519PrivateKeyParameters(SecureRandom())
-            return X25519KeyPair(priv.encoded, priv.generatePublicKey().encoded)
+            val privateKey = RustSecurity.x25519Generate()
+            return X25519KeyPair(privateKey, RustSecurity.x25519PublicKey(privateKey))
         }
 
         fun fromPrivate(raw: ByteArray): X25519KeyPair {
             if (raw.size != 32) throw AtenaSecurityException("invalid x25519 private key")
-            val priv = X25519PrivateKeyParameters(raw, 0)
-            return X25519KeyPair(raw.copyOf(), priv.generatePublicKey().encoded)
+            return X25519KeyPair(raw.copyOf(), RustSecurity.x25519PublicKey(raw))
         }
     }
 }
@@ -193,7 +151,7 @@ class X25519PublicKey(private val raw: ByteArray) {
 
     fun encoded(): String = Encoding.b64(raw)
 
-    internal fun params(): X25519PublicKeyParameters = X25519PublicKeyParameters(raw, 0)
+    internal fun rawForRust(): ByteArray = raw
 
     companion object {
         fun fromEncoded(value: String): X25519PublicKey = X25519PublicKey(Encoding.unb64(value))
@@ -217,45 +175,23 @@ data class HpkeSealed(
  * sender's Ed25519 certificate authenticates that key.
  */
 object Hpke {
-    private val hpke = HPKE(
-        HPKE.mode_base,
-        HPKE.kem_X25519_SHA256,
-        HPKE.kdf_HKDF_SHA256,
-        HPKE.aead_AES_GCM256
-    )
-    private val hpkeAuth = HPKE(
-        HPKE.mode_auth,
-        HPKE.kem_X25519_SHA256,
-        HPKE.kdf_HKDF_SHA256,
-        HPKE.aead_AES_GCM256
-    )
-
     fun sealBase(recipient: X25519PublicKey, info: ByteArray, aad: ByteArray, plaintext: ByteArray): HpkeSealed {
-        return try {
-            val ctx = hpke.setupBaseS(recipient.params(), info)
-            // BouncyCastle HPKE takes (aad, plaintext).
-            HpkeSealed(ctx.encapsulation, ctx.seal(aad, plaintext))
-        } catch (e: Exception) {
-            throw AtenaSecurityException("hpke seal failed", e)
-        }
+        val sealed = RustSecurity.hpkeSealBase(recipient.rawForRust(), info, aad, plaintext)
+        return HpkeSealed(sealed.encapsulation, sealed.ciphertext)
     }
 
-    fun openBase(recipient: X25519KeyPair, encapsulation: ByteArray, info: ByteArray, aad: ByteArray, ciphertext: ByteArray): ByteArray {
-        return try {
-            val ctx = hpke.setupBaseR(encapsulation, recipient.toBcKeyPair(), info)
-            ctx.open(aad, ciphertext)
-        } catch (e: Exception) {
-            throw AtenaSecurityException("hpke open failed", e)
-        }
-    }
+    fun openBase(recipient: X25519KeyPair, encapsulation: ByteArray, info: ByteArray, aad: ByteArray, ciphertext: ByteArray): ByteArray =
+        RustSecurity.hpkeOpenBase(recipient.privateBytes(), encapsulation, info, aad, ciphertext)
 
     fun sealAuth(sender: X25519KeyPair, recipient: X25519PublicKey, info: ByteArray, aad: ByteArray, plaintext: ByteArray): HpkeSealed {
-        return try {
-            val ctx = hpkeAuth.setupAuthS(recipient.params(), info, sender.toBcKeyPair())
-            HpkeSealed(ctx.encapsulation, ctx.seal(aad, plaintext))
-        } catch (e: Exception) {
-            throw AtenaSecurityException("hpke auth seal failed", e)
-        }
+        val sealed = RustSecurity.hpkeSealAuth(
+            sender.privateBytes(),
+            recipient.rawForRust(),
+            info,
+            aad,
+            plaintext
+        )
+        return HpkeSealed(sealed.encapsulation, sealed.ciphertext)
     }
 
     fun openAuth(
@@ -265,14 +201,14 @@ object Hpke {
         info: ByteArray,
         aad: ByteArray,
         ciphertext: ByteArray
-    ): ByteArray {
-        return try {
-            val ctx = hpkeAuth.setupAuthR(encapsulation, recipient.toBcKeyPair(), info, sender.params())
-            ctx.open(aad, ciphertext)
-        } catch (e: Exception) {
-            throw AtenaSecurityException("hpke auth open failed", e)
-        }
-    }
+    ): ByteArray = RustSecurity.hpkeOpenAuth(
+        recipient.privateBytes(),
+        sender.rawForRust(),
+        encapsulation,
+        info,
+        aad,
+        ciphertext
+    )
 
     /** Exports channel key material from an authenticated context. */
     fun openAuthExport(
@@ -282,14 +218,14 @@ object Hpke {
         info: ByteArray,
         exporterContext: ByteArray,
         length: Int = 32
-    ): ByteArray {
-        return try {
-            val ctx = hpkeAuth.setupAuthR(encapsulation, recipient.toBcKeyPair(), info, sender.params())
-            ctx.export(exporterContext, length)
-        } catch (e: Exception) {
-            throw AtenaSecurityException("hpke auth export failed", e)
-        }
-    }
+    ): ByteArray = RustSecurity.hpkeOpenAuthExport(
+        recipient.privateBytes(),
+        sender.rawForRust(),
+        encapsulation,
+        info,
+        exporterContext,
+        length
+    )
 
     fun sealAuthExport(
         sender: X25519KeyPair,
@@ -298,23 +234,20 @@ object Hpke {
         exporterContext: ByteArray,
         length: Int = 32
     ): Pair<ByteArray, ByteArray> {
-        return try {
-            val ctx = hpkeAuth.setupAuthS(recipient.params(), info, sender.toBcKeyPair())
-            ctx.encapsulation to ctx.export(exporterContext, length)
-        } catch (e: Exception) {
-            throw AtenaSecurityException("hpke auth export failed", e)
-        }
+        val result = RustSecurity.hpkeSealAuthExport(
+            sender.privateBytes(),
+            recipient.rawForRust(),
+            info,
+            exporterContext,
+            length
+        )
+        return result.encapsulation to result.exported
     }
 }
 
 object Hkdf {
-    fun derive(ikm: ByteArray, salt: ByteArray, info: ByteArray, length: Int = 32): ByteArray {
-        val generator = HKDFBytesGenerator(SHA256Digest())
-        generator.init(HKDFParameters(ikm, salt, info))
-        val out = ByteArray(length)
-        generator.generateBytes(out, 0, length)
-        return out
-    }
+    fun derive(ikm: ByteArray, salt: ByteArray, info: ByteArray, length: Int = 32): ByteArray =
+        RustSecurity.hkdfSha256(ikm, salt, info, length)
 
     fun derive(ikm: ByteArray, salt: ByteArray, info: String, length: Int = 32): ByteArray =
         derive(ikm, salt, info.toByteArray(Charsets.UTF_8), length)
@@ -324,31 +257,13 @@ object AesGcm {
     fun seal(key: ByteArray, nonce: ByteArray, plaintext: ByteArray, aad: ByteArray): ByteArray {
         require(key.size == 32) { "AES-256-GCM requires a 32-byte key" }
         require(nonce.size == 12) { "AES-GCM nonce must be 96 bits" }
-        return try {
-            val cipher = GCMBlockCipher(AESEngine.newInstance())
-            cipher.init(true, AEADParameters(KeyParameter(key), 128, nonce, aad))
-            val out = ByteArray(cipher.getOutputSize(plaintext.size))
-            var len = cipher.processBytes(plaintext, 0, plaintext.size, out, 0)
-            len += cipher.doFinal(out, len)
-            out.copyOf(len)
-        } catch (e: Exception) {
-            throw AtenaSecurityException("aead seal failed", e)
-        }
+        return RustSecurity.aesGcmSeal(key, nonce, plaintext, aad)
     }
 
     fun open(key: ByteArray, nonce: ByteArray, ciphertext: ByteArray, aad: ByteArray): ByteArray {
         require(key.size == 32) { "AES-256-GCM requires a 32-byte key" }
         require(nonce.size == 12) { "AES-GCM nonce must be 96 bits" }
-        return try {
-            val cipher = GCMBlockCipher(AESEngine.newInstance())
-            cipher.init(false, AEADParameters(KeyParameter(key), 128, nonce, aad))
-            val out = ByteArray(cipher.getOutputSize(ciphertext.size))
-            var len = cipher.processBytes(ciphertext, 0, ciphertext.size, out, 0)
-            len += cipher.doFinal(out, len)
-            out.copyOf(len)
-        } catch (e: Exception) {
-            throw AtenaSecurityException("aead authentication failed", e)
-        }
+        return RustSecurity.aesGcmOpen(key, nonce, ciphertext, aad)
     }
 }
 
@@ -367,19 +282,15 @@ object Argon2id {
         require(memoryKb >= 8) { "Argon2 memory too small" }
         require(iterations >= 1) { "Argon2 iterations must be >= 1" }
         require(parallelism in 1..16) { "invalid Argon2 parallelism" }
-        val params = Argon2Parameters.Builder(Argon2Parameters.ARGON2_id)
-            .withVersion(Argon2Parameters.ARGON2_VERSION_13)
-            .withSalt(salt)
-            .withSecret(secret)
-            .withMemoryAsKB(memoryKb)
-            .withIterations(iterations)
-            .withParallelism(parallelism)
-            .build()
-        val generator = Argon2BytesGenerator()
-        generator.init(params)
-        val out = ByteArray(length)
-        generator.generateBytes(passphrase, out)
-        return out
+        return RustSecurity.argon2idDerive(
+            String(passphrase).toByteArray(Charsets.UTF_8),
+            salt,
+            secret,
+            memoryKb,
+            iterations,
+            parallelism,
+            length
+        )
     }
 }
 

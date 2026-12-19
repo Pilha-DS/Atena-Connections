@@ -36,12 +36,15 @@ dependencies {
     implementation("org.slf4j:slf4j-api:1.7.36")
 
     testImplementation(kotlin("test"))
+    testImplementation("net.java.dev.jna:jna:5.17.0")
     testImplementation("io.ktor:ktor-server-test-host:3.0.3")
     testImplementation("io.ktor:ktor-client-content-negotiation:3.0.3")
 }
 
 tasks.test {
     useJUnitPlatform()
+    val rustLibraryDir = rootProject.projectDir.parentFile.resolve("atena-core/target/release")
+    systemProperty("jna.library.path", rustLibraryDir.absolutePath)
 }
 
 publishing {
