@@ -1,0 +1,30 @@
+[workspace]
+members = [
+    "crates/atena-core",
+    "crates/atena-consistency",
+    "crates/atena-protocol",
+    "crates/atena-security",
+    "crates/atena-transfer",
+    "crates/atena-jni-bench",
+    "crates/atena-net-bench",
+    "crates/atena-uniffi-bindgen",
+]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+license = "GPL-3.0-or-later"
+version = "0.1.0"
+
+[workspace.dependencies]
+proptest = "1.12.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+thiserror = "2.0.21"
+uniffi = "0.33.0"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

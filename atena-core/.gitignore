@@ -1,0 +1,9 @@
+/target/
+/bindings/
+
+# Benchmark build output and scratch workspaces
+/bench/classes/
+/bench/android-classes/
+/bench/android-dex/
+/bench/work-test/
+/bench/test.csv

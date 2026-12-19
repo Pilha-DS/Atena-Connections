@@ -1,0 +1,27 @@
+[package]
+name = "atena-transfer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+flate2 = "1"
+thiserror.workspace = true
+
+[dev-dependencies]
+criterion = "0.8.2"
+proptest.workspace = true
+
+[[bench]]
+name = "blocks"
+harness = false
+
+[[bench]]
+name = "sha256"
+harness = false

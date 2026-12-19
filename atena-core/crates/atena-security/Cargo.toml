@@ -1,0 +1,23 @@
+[package]
+name = "atena-security"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+aes-gcm = "0.11.1"
+argon2 = "0.6.0"
+base64 = "0.23.1"
+ed25519-dalek = { version = "3.0.0", features = ["rand_core"] }
+getrandom = "0.4.4"
+hkdf = "0.13.0"
+hpke = { version = "0.15.3", default-features = false, features = ["alloc", "getrandom", "x25519", "aes"] }
+serde_json.workspace = true
+sha2.workspace = true
+subtle = "2.6.1"
+thiserror.workspace = true
+x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }
+zeroize = "1.9.2"

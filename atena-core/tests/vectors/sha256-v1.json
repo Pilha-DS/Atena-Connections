@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "description": "Shared SHA-256 vectors for Kotlin/Rust interoperability. Encoding is lowercase hexadecimal, 64 characters. Generator kinds: utf8 = literal string; mod251 = byte at index i is i % 251; repeat = pattern repeated and truncated to size. Generated independently with Python hashlib.",
+  "vectors": [
+    {
+      "name": "empty",
+      "kind": "utf8",
+      "value": "",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "abc",
+      "kind": "utf8",
+      "value": "abc",
+      "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    },
+    {
+      "name": "fox",
+      "kind": "utf8",
+      "value": "The quick brown fox jumps over the lazy dog",
+      "sha256": "d7a8fbb307d7809469ca9abcb0082e4f8d5651e46d3cdb762d02d0bf37c9e592"
+    },
+    {
+      "name": "mod251-1kib",
+      "kind": "mod251",
+      "size": 1024,
+      "sha256": "2bce1ba628720664be4b9fdd77aae0678e5f0f3f02fc6ff641ec879094f6a404"
+    },
+    {
+      "name": "repeat-atena-sync-100kib",
+      "kind": "repeat",
+      "pattern": "atena-sync-",
+      "size": 102400,
+      "sha256": "da63b465bc8e25ac12bcd5e9e227af3131e453847ed5eb23315575b740384981"
+    },
+    {
+      "name": "mod251-1mib",
+      "kind": "mod251",
+      "size": 1048576,
+      "sha256": "631b84027d6b9e52b539c4e8373622d23032dfadc64d60af87339c9037e4f769"
+    }
+  ]
+}

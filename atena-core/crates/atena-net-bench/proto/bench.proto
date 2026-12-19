@@ -1,0 +1,12 @@
+syntax = "proto3";
+package atena.bench;
+
+service Bench {
+  rpc Ping(PingRequest) returns (PingResponse);
+  rpc Upload(stream Chunk) returns (UploadSummary);
+}
+
+message PingRequest { bytes payload = 1; }
+message PingResponse { bytes payload = 1; }
+message Chunk { bytes data = 1; }
+message UploadSummary { string sha256 = 1; uint64 size = 2; }

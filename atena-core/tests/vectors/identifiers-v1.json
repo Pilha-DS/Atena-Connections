@@ -1,0 +1,400 @@
+{
+  "version": 1,
+  "vectors": [
+    {
+      "kind": "appId",
+      "value": "com.openappslabs.jotter",
+      "valid": true
+    },
+    {
+      "kind": "appId",
+      "value": "a.b",
+      "valid": true
+    },
+    {
+      "kind": "appId",
+      "value": "a.1b",
+      "valid": true
+    },
+    {
+      "kind": "appId",
+      "value": "a.b-c_d",
+      "valid": true
+    },
+    {
+      "kind": "appId",
+      "value": "a1.b2_c-d",
+      "valid": true
+    },
+    {
+      "kind": "appId",
+      "value": "com.fossify.calendar",
+      "valid": true
+    },
+    {
+      "kind": "appId",
+      "value": "a.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "valid": true
+    },
+    {
+      "kind": "appId",
+      "value": "",
+      "valid": false
+    },
+    {
+      "kind": "appId",
+      "value": "a",
+      "valid": false
+    },
+    {
+      "kind": "appId",
+      "value": "ab",
+      "valid": false
+    },
+    {
+      "kind": "appId",
+      "value": "a.",
+      "valid": false
+    },
+    {
+      "kind": "appId",
+      "value": ".a",
+      "valid": false
+    },
+    {
+      "kind": "appId",
+      "value": "a..b",
+      "valid": false
+    },
+    {
+      "kind": "appId",
+      "value": "a.b.",
+      "valid": false
+    },
+    {
+      "kind": "appId",
+      "value": "a.b..c",
+      "valid": false
+    },
+    {
+      "kind": "appId",
+      "value": "A.b",
+      "valid": false
+    },
+    {
+      "kind": "appId",
+      "value": "a.B",
+      "valid": false
+    },
+    {
+      "kind": "appId",
+      "value": "a.b/C",
+      "valid": false
+    },
+    {
+      "kind": "appId",
+      "value": "a.b c",
+      "valid": false
+    },
+    {
+      "kind": "appId",
+      "value": "a_b.c",
+      "valid": false
+    },
+    {
+      "kind": "appId",
+      "value": "a.b@1",
+      "valid": false
+    },
+    {
+      "kind": "appId",
+      "value": "a.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "valid": false
+    },
+    {
+      "kind": "appId",
+      "value": "a.b\n",
+      "valid": false
+    },
+    {
+      "kind": "appId",
+      "value": "com.example.é",
+      "valid": false
+    },
+    {
+      "kind": "atenaId",
+      "value": "atena_adwnd2qoi21n1902e0o2iqdan992e3",
+      "valid": true
+    },
+    {
+      "kind": "atenaId",
+      "value": "A",
+      "valid": true
+    },
+    {
+      "kind": "atenaId",
+      "value": "a.b-c_d",
+      "valid": true
+    },
+    {
+      "kind": "atenaId",
+      "value": "0",
+      "valid": true
+    },
+    {
+      "kind": "atenaId",
+      "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "valid": true
+    },
+    {
+      "kind": "atenaId",
+      "value": "device_1",
+      "valid": true
+    },
+    {
+      "kind": "atenaId",
+      "value": "",
+      "valid": false
+    },
+    {
+      "kind": "atenaId",
+      "value": ".hidden",
+      "valid": false
+    },
+    {
+      "kind": "atenaId",
+      "value": "-dash",
+      "valid": false
+    },
+    {
+      "kind": "atenaId",
+      "value": "_under",
+      "valid": false
+    },
+    {
+      "kind": "atenaId",
+      "value": "a/b",
+      "valid": false
+    },
+    {
+      "kind": "atenaId",
+      "value": "a b",
+      "valid": false
+    },
+    {
+      "kind": "atenaId",
+      "value": "a\nb",
+      "valid": false
+    },
+    {
+      "kind": "atenaId",
+      "value": "atena.é",
+      "valid": false
+    },
+    {
+      "kind": "atenaId",
+      "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "valid": false
+    },
+    {
+      "kind": "atenaId",
+      "value": "atena@1",
+      "valid": false
+    },
+    {
+      "kind": "atenaId",
+      "value": "atena:1",
+      "valid": false
+    },
+    {
+      "kind": "contract",
+      "value": "com.fossify.calendar/events@1",
+      "valid": true
+    },
+    {
+      "kind": "contract",
+      "value": "a/b@0",
+      "valid": true
+    },
+    {
+      "kind": "contract",
+      "value": "A.b-c_d/e_f-g.h@123",
+      "valid": true
+    },
+    {
+      "kind": "contract",
+      "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb@1",
+      "valid": true
+    },
+    {
+      "kind": "contract",
+      "value": "",
+      "valid": false
+    },
+    {
+      "kind": "contract",
+      "value": "a/b",
+      "valid": false
+    },
+    {
+      "kind": "contract",
+      "value": "a@1",
+      "valid": false
+    },
+    {
+      "kind": "contract",
+      "value": "/b@1",
+      "valid": false
+    },
+    {
+      "kind": "contract",
+      "value": "a/@1",
+      "valid": false
+    },
+    {
+      "kind": "contract",
+      "value": "a/b@",
+      "valid": false
+    },
+    {
+      "kind": "contract",
+      "value": "a/b@v1",
+      "valid": false
+    },
+    {
+      "kind": "contract",
+      "value": "a/b@1@2",
+      "valid": false
+    },
+    {
+      "kind": "contract",
+      "value": "a/b/c@1",
+      "valid": false
+    },
+    {
+      "kind": "contract",
+      "value": "a b/c@1",
+      "valid": false
+    },
+    {
+      "kind": "contract",
+      "value": "a/b c@1",
+      "valid": false
+    },
+    {
+      "kind": "contract",
+      "value": "a/b@1 ",
+      "valid": false
+    },
+    {
+      "kind": "contract",
+      "value": " a/b@1",
+      "valid": false
+    },
+    {
+      "kind": "contract",
+      "value": "a/b@-1",
+      "valid": false
+    },
+    {
+      "kind": "contract",
+      "value": "a/b@1\n",
+      "valid": false
+    },
+    {
+      "kind": "contract",
+      "value": "a.b/é@1",
+      "valid": false
+    },
+    {
+      "kind": "contract",
+      "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb@1",
+      "valid": false
+    },
+    {
+      "kind": "blobName",
+      "value": "foto.jpg",
+      "valid": true
+    },
+    {
+      "kind": "blobName",
+      "value": "2026_ferias.jpg",
+      "valid": true
+    },
+    {
+      "kind": "blobName",
+      "value": "A",
+      "valid": true
+    },
+    {
+      "kind": "blobName",
+      "value": "a-b_c.d",
+      "valid": true
+    },
+    {
+      "kind": "blobName",
+      "value": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "valid": true
+    },
+    {
+      "kind": "blobName",
+      "value": "",
+      "valid": false
+    },
+    {
+      "kind": "blobName",
+      "value": ".hidden",
+      "valid": false
+    },
+    {
+      "kind": "blobName",
+      "value": "-dash",
+      "valid": false
+    },
+    {
+      "kind": "blobName",
+      "value": "_under",
+      "valid": false
+    },
+    {
+      "kind": "blobName",
+      "value": "../x",
+      "valid": false
+    },
+    {
+      "kind": "blobName",
+      "value": "a/b",
+      "valid": false
+    },
+    {
+      "kind": "blobName",
+      "value": "a b",
+      "valid": false
+    },
+    {
+      "kind": "blobName",
+      "value": "a\nb",
+      "valid": false
+    },
+    {
+      "kind": "blobName",
+      "value": "arquivo.é",
+      "valid": false
+    },
+    {
+      "kind": "blobName",
+      "value": "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "valid": false
+    },
+    {
+      "kind": "blobName",
+      "value": "a@b",
+      "valid": false
+    },
+    {
+      "kind": "blobName",
+      "value": "a:b",
+      "valid": false
+    }
+  ]
+}

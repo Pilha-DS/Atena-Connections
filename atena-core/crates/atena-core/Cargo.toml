@@ -1,0 +1,20 @@
+[package]
+name = "atena-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "atena_core"
+crate-type = ["cdylib", "rlib"]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+atena-consistency = { path = "../atena-consistency" }
+atena-protocol = { path = "../atena-protocol" }
+atena-security = { path = "../atena-security" }
+atena-transfer = { path = "../atena-transfer" }
+thiserror.workspace = true
+uniffi.workspace = true
