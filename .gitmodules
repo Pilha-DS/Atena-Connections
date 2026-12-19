@@ -19,3 +19,6 @@
 [submodule "atena-hub"]
 	path = atena-hub
 	url = git@github.com:Pilha-DS/atena-hub.git
+[submodule "atena-keyboard"]
+	path = atena-keyboard
+	url = git@github.com:Pilha-DS/atena-keyboard.git
